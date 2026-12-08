@@ -22,7 +22,7 @@ enum { HOLD_MS=6500, FACE_MS=3500, PANEL_MS=3000 };
 static lv_obj_t *root, *page_root, *shield, *panel, *badge, *pause_label;
 static const chapter_t *current;
 static unsigned index_now;
-static uint32_t elapsed, last_tick, panel_at;
+static uint32_t elapsed, last_tick, panel_at, last_activity;
 static bool paused;
 static int pending_step;
 static bool pending_exit;
@@ -77,6 +77,7 @@ void demo_mode_pause(bool value) {
     paused=value;last_tick=lv_tick_get();
     if(current && current->page->visibility)current->page->visibility(!paused);
     lv_label_set_text(pause_label,paused?LV_SYMBOL_PLAY:LV_SYMBOL_PAUSE);
+    last_activity=lv_tick_get();
     lv_display_trigger_activity(NULL);
 }
 static void panel_show(bool visible) {
@@ -125,13 +126,14 @@ static void demo_enter(lv_obj_t *parent) {
     lv_obj_t *label=lv_obj_get_child(badge,0);lv_obj_set_style_text_font(label,&font_companion_17,0);
     lv_obj_set_style_text_color(label,lv_color_hex(0xb7bdc6),0);lv_obj_center(label);
     panel_show(false);show_page();
+    last_activity=lv_tick_get();lv_display_trigger_activity(NULL);
 }
 static void demo_tick(void) {
     if(!root)return;
-    lv_display_trigger_activity(NULL);
     if(buttons_control_pressed())demo_mode_pause(!paused);
     if(pending_exit){pending_exit=false;go_home();return;}
     uint32_t now=lv_tick_get(),delta=now-last_tick;last_tick=now;
+    if(!paused && now-last_activity>=8000){last_activity=now;lv_display_trigger_activity(NULL);}
     if(!lv_obj_has_flag(panel,LV_OBJ_FLAG_HIDDEN) && now-panel_at>=PANEL_MS)panel_show(false);
     if(!paused)elapsed+=delta;
     uint32_t duration=current && current->app==&app_watchfaces?FACE_MS:HOLD_MS;

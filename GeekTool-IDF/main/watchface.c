@@ -25,16 +25,20 @@ static time_t s_last_minute=(time_t)-1;
 static watchface_data_t s_data;
 int watchface_selected(void){return s_idx;}
 
-static bool snapshot(bool force) {
+static bool face_has_seconds(int idx) {
+    bool legacy=idx<WATCHFACE_LEGACY_COUNT;
+    // FOLD/HORIZON、极简字体、几何六款与 SHIFT/dots(idx==10) 只依赖时分，避免冗余重绘及额外秒动效。
+    // FOLD/HORIZON, typography, six geometry faces and SHIFT/dots depend on minutes only.
+    bool minute_only=idx==WATCHFACE_STUDIO_START+4||idx==WATCHFACE_STUDIO_START+6
+        ||(idx>=WATCHFACE_TYPE_START&&idx<WATCHFACE_SPORT_START)
+        ||idx>=WATCHFACE_GEOMETRY_START;
+    return (!legacy&&!minute_only)||(legacy&&idx%WATCHFACE_KIND_COUNT==0&&idx!=10);
+}
+static bool snapshot_for(int idx,bool force) {
     time_t now=time(NULL);struct tm t;localtime_r(&now,&t);
     time_t minute=now/60;bool minute_changed=minute!=s_last_minute;
-    bool legacy=s_idx<WATCHFACE_LEGACY_COUNT;
-    // FOLD/HORIZON、极简字体和几何六款只依赖时分，避免冗余重绘及额外秒动效。
-    // FOLD/HORIZON, typography and six geometry faces depend on minutes, avoiding redundant draws and invented second motion.
-    bool minute_only=s_idx==WATCHFACE_STUDIO_START+4||s_idx==WATCHFACE_STUDIO_START+6
-        ||(s_idx>=WATCHFACE_TYPE_START&&s_idx<WATCHFACE_SPORT_START)
-        ||s_idx>=WATCHFACE_GEOMETRY_START;
-    bool seconds=(!legacy&&!minute_only)||(legacy&&s_idx%WATCHFACE_KIND_COUNT==0);
+    bool legacy=idx<WATCHFACE_LEGACY_COUNT;
+    bool seconds=face_has_seconds(idx);
     bool dirty=force||minute_changed||(!s_aod&&seconds&&t.tm_sec!=s_data.time.tm_sec);
     s_data.time=t;s_data.aod=s_aod;
     if(force||minute_changed) {
@@ -51,20 +55,21 @@ static bool snapshot(bool force) {
         s_data.battery=LV_CLAMP(0,battery,100);s_data.charging=state==PWR_CHARGING||state==PWR_FULL;
         s_last_minute=minute;
     }
-    if(legacy&&s_idx%WATCHFACE_KIND_COUNT==3) {
+    if(legacy&&idx%WATCHFACE_KIND_COUNT==3) {
         weather_poll();int temp=0,lo=0,hi=0,code=0,hum=0;
         bool ok=weather_cached(&temp,&lo,&hi,&code,&hum);
         dirty|=ok!=s_data.weather_valid||temp!=s_data.temperature||lo!=s_data.low||hi!=s_data.high||code!=s_data.code||hum!=s_data.humidity;
         s_data.weather_valid=ok;s_data.temperature=temp;s_data.low=lo;s_data.high=hi;s_data.code=code;s_data.humidity=hum;
     }
-    if(legacy&&s_idx%WATCHFACE_KIND_COUNT==4) {
-        const lv_image_dsc_t *image=img_store_face_image_for(watchface_theme_for(s_idx));
-        bool loading=img_store_face_loading(watchface_theme_for(s_idx));
+    if(legacy&&idx%WATCHFACE_KIND_COUNT==4) {
+        const lv_image_dsc_t *image=img_store_face_image_for(watchface_theme_for(idx));
+        bool loading=img_store_face_loading(watchface_theme_for(idx));
         dirty|=image!=s_data.image||loading!=s_data.image_loading;
         s_data.image=image;s_data.image_loading=loading;
     } else {s_data.image=NULL;s_data.image_loading=false;}
     return dirty;
 }
+static bool snapshot(bool force) { return snapshot_for(s_idx,force); }
 static void draw(lv_event_t *e) {
     uintptr_t tag=(uintptr_t)lv_event_get_user_data(e);bool preview=(tag&0x100u)!=0;
     int index=preview?(int)(tag&0xffu):s_idx;lv_area_t a;lv_obj_get_coords(lv_event_get_target_obj(e),&a);
@@ -77,18 +82,28 @@ static lv_obj_t *surface(lv_obj_t *parent,int size,uintptr_t tag) {
     lv_obj_set_style_radius(o,LV_RADIUS_CIRCLE,0);ui_obj_set_scrollable(o,false);ui_obj_set_clickable(o,false);
     ui_obj_set_event_bubble(o,true);lv_obj_add_event_cb(o,draw,LV_EVENT_DRAW_MAIN,(void *)tag);return o;
 }
+static void wf_update_timer(void) {
+    if(!wf_timer)return;
+    uint32_t next_min_ms=(uint32_t)(60-LV_CLAMP(0,s_data.time.tm_sec,59))*1000u;
+#ifdef ESP_PLATFORM
+    bool needs_1hz=!s_aod && (face_has_seconds(s_idx) || s_data.image_loading || (s_idx<WATCHFACE_LEGACY_COUNT && s_idx%WATCHFACE_KIND_COUNT==3));
+    lv_timer_set_period(wf_timer,needs_1hz?1000u:next_min_ms);
+#else
+    lv_timer_set_period(wf_timer,s_aod?next_min_ms:1000u);
+#endif
+}
 static void tick(lv_timer_t *timer) {
     (void)timer;if(snapshot(false)&&wf_content)lv_obj_invalidate(wf_content);
     // AOD refresh is aligned to the next minute, rather than drifting a minute from entry.
-    if(wf_timer)lv_timer_set_period(wf_timer,s_aod?(uint32_t)(60-s_data.time.tm_sec)*1000u:1000u);
+    wf_update_timer();
 }
 void watchface_select(int index) {
     if(index!=s_idx)wfs_geometry_release();
     s_idx=LV_CLAMP(0,index,WATCHFACE_COUNT-1);s_last_minute=(time_t)-1;
-    if(watchface_visible()){snapshot(true);lv_obj_invalidate(wf_content);}
+    if(watchface_visible()){snapshot(true);wf_update_timer();lv_obj_invalidate(wf_content);}
 }
 lv_obj_t *watchface_create_preview(lv_obj_t *parent,int index) {
-    index=LV_CLAMP(0,index,WATCHFACE_COUNT-1);snapshot(true);
+    index=LV_CLAMP(0,index,WATCHFACE_COUNT-1);snapshot_for(index,true);
     return surface(parent,233,0x100u|(uintptr_t)index);
 }
 void watchface_refresh_preview(lv_obj_t *preview) {if(preview&&snapshot(false))lv_obj_invalidate(preview);}
@@ -103,7 +118,7 @@ void watchface_show(void) {
     if(!wf_screen)return;
     quickpanel_hide();s_sleep=false;s_last_minute=(time_t)-1;ui_obj_set_hidden(wf_screen,false);lv_obj_move_foreground(wf_screen);
     if(!wf_timer)wf_timer=lv_timer_create(tick,1000,NULL);
-    snapshot(true);tick(NULL);lv_obj_invalidate(wf_content);
+    snapshot(true);wf_update_timer();lv_obj_invalidate(wf_content);
 }
 void watchface_hide(void) {
     if(!wf_screen)return;
@@ -113,12 +128,12 @@ void watchface_hide(void) {
 void watchface_set_aod(bool aod) {
     if(aod==s_aod)return;
     s_aod=aod;s_last_minute=(time_t)-1;
-    if(watchface_visible()&&!s_sleep){snapshot(true);tick(NULL);lv_obj_invalidate(wf_content);}
+    if(watchface_visible()&&!s_sleep){snapshot(true);wf_update_timer();lv_obj_invalidate(wf_content);}
 }
 void watchface_set_sleep(bool sleep) {
     s_sleep=sleep;
     if(sleep){if(wf_timer){lv_timer_delete(wf_timer);wf_timer=NULL;}}
-    else if(watchface_visible()){if(!wf_timer)wf_timer=lv_timer_create(tick,1000,NULL);snapshot(true);tick(NULL);lv_obj_invalidate(wf_content);}
+    else if(watchface_visible()){if(!wf_timer)wf_timer=lv_timer_create(tick,1000,NULL);snapshot(true);wf_update_timer();lv_obj_invalidate(wf_content);}
 }
 bool watchface_visible(void){return wf_screen&&!ui_obj_is_hidden(wf_screen);}
 lv_obj_t *watchface_root(void){return wf_screen;}

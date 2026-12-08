@@ -8,6 +8,7 @@
 #include "garden_state.h"
 #include "lvgl_compat.h"
 #include "settings.h"
+#include "ui_persistence.h"
 #include "ui_update.h"
 #include "focus_artwork.inc"
 #include <stdio.h>
@@ -53,8 +54,8 @@ static void focus_refresh(void) {
     char value[12]; snprintf(value, sizeof value, "%02u:%02u", seconds / 60, seconds % 60); ui_text(g_timer, value);
     ui_text(g_scene, focus_scene_name()); ui_text(g_toggle, s_focus.phase == FOCUS_RUNNING ? LV_SYMBOL_PAUSE : LV_SYMBOL_PLAY);
     ui_text(g_sound, s_preferences.muted || settings_silent() ? LV_SYMBOL_MUTE : LV_SYMBOL_VOLUME_MAX);
-    if (s_focus.phase == FOCUS_DONE) ui_text(g_hint, s_completion_saved ? focus_words("DONE · A NEW LEAF IS GROWING", "完成，小树长出了新叶") : focus_words("DONE · PROGRESS NOT SAVED", "完成，进度尚未保存"));
-    else if (s_preferences_dirty) ui_text(g_hint, focus_words("SETTINGS NOT SAVED", "设置尚未保存"));
+    if (s_focus.phase == FOCUS_DONE) ui_text(g_hint, (s_completion_saved || !ui_persistence_failed(UI_STORE_GARDEN)) ? focus_words("DONE · A NEW LEAF IS GROWING", "完成，小树长出了新叶") : focus_words("DONE · PROGRESS NOT SAVED", "完成，进度尚未保存"));
+    else if (s_preferences_dirty && ui_persistence_failed(UI_STORE_FOCUS)) ui_text(g_hint, focus_words("SETTINGS NOT SAVED", "设置尚未保存"));
     else if (!s_preferences_ready) ui_text(g_hint, focus_words("SETTINGS LOAD FAILED", "设置读取失败"));
     else if (s_audio_failed) ui_text(g_hint, focus_words("SOUND UNAVAILABLE · TIMER ON", "声音不可用，计时继续"));
     else if (settings_silent()) ui_text(g_hint, focus_words("SYSTEM MUTE · TIMER READY", "系统静音，计时可用"));
@@ -115,6 +116,7 @@ static void focus_needle(lv_event_t *e) {
 }
 static void focus_tick(void) {
     if (!g_timer) return;
+    if (!s_visible && s_focus.phase != FOCUS_RUNNING && !s_preferences_dirty && !garden_shared_dirty()) return;
     focus_finish_if_due();
     uint32_t now = lv_tick_get();
     // 只读查询后台完成状态，及时更新提示；不能因为dirty已清除而永远错过成功。
@@ -138,7 +140,7 @@ static void focus_tick(void) {
 }
 static void focus_visibility(bool visible) {
     s_visible = visible; buttons_reset_control(); s_visual_at = lv_tick_get();
-    if (visible) { focus_finish_if_due(); focus_refresh(); }
+    if (visible) { focus_finish_if_due(); focus_sync_audio(); focus_refresh(); }
     else { focus_save_preferences(); (void)garden_shared_save(); }
 }
 static void focus_build(lv_obj_t *parent) {

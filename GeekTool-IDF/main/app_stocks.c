@@ -3,6 +3,7 @@
 #include "stocks_fetch.h"
 #include "font_stocks.h"
 #include "lvgl_compat.h"
+#include "ui_update.h"
 #include "src/misc/lv_text_private.h"
 #include "src/core/lv_obj_event_private.h"
 #include <math.h>
@@ -41,7 +42,7 @@ static void build_list(void);
 static void build_quote(void);
 static void begin_request(void);
 static void render(void);
-static void layout_rows(void);
+static void layout_rows(bool refresh_root);
 static void add_symbol(lv_event_t *e);
 static void remove_symbol(lv_event_t *e);
 
@@ -118,9 +119,9 @@ static void set_chip(lv_obj_t *o,const stock_quote_t *q,bool valid) {
     lv_obj_set_style_pad_hor(o,6,0);
 }
 // 圆弦随实际滚动位置重算；不是把矩形卡片裁成圆形。/ Reflow along the live viewport chord, not clipped cards.
-static void layout_rows(void) {
+static void layout_rows(bool refresh_root) {
     if(!scroller)return;
-    lv_obj_update_layout(root);
+    if(refresh_root)lv_obj_update_layout(root);
     lv_area_t viewport,base;
     lv_obj_get_coords(scroller,&viewport);lv_obj_get_coords(root,&base);
     unsigned first=list.count,last=0;
@@ -138,23 +139,28 @@ static void layout_rows(void) {
         int meta=right-left-150;
         if(meta>174)meta=174;
         const lv_font_t *font=lv_obj_get_style_text_font(r->price,0);
-        lv_obj_set_pos(r->name,left,5);lv_obj_set_width(r->name,meta);
-        lv_obj_set_pos(r->price,right-142,31-font->line_height+font->base_line);lv_obj_set_width(r->price,142);
-        lv_obj_set_pos(r->code,left,37);lv_obj_set_width(r->code,meta);
-        lv_obj_set_pos(r->time,left,57);
-        lv_obj_update_layout(r->percent);
-        lv_obj_set_pos(r->percent,right-lv_obj_get_width(r->percent),44);
-        lv_obj_update_layout(r->time);
-        lv_obj_set_pos(r->state,left+lv_obj_get_width(r->time)+6,57);
-        lv_obj_invalidate(r->button);
+        int price_y=31-font->line_height+font->base_line;
+        if(lv_obj_get_x(r->name)!=left || lv_obj_get_y(r->name)!=5)lv_obj_set_pos(r->name,left,5);
+        if(lv_obj_get_width(r->name)!=meta)lv_obj_set_width(r->name,meta);
+        if(lv_obj_get_x(r->price)!=right-142 || lv_obj_get_y(r->price)!=price_y)lv_obj_set_pos(r->price,right-142,price_y);
+        if(lv_obj_get_width(r->price)!=142)lv_obj_set_width(r->price,142);
+        if(lv_obj_get_x(r->code)!=left || lv_obj_get_y(r->code)!=37)lv_obj_set_pos(r->code,left,37);
+        if(lv_obj_get_width(r->code)!=meta)lv_obj_set_width(r->code,meta);
+        if(lv_obj_get_x(r->time)!=left || lv_obj_get_y(r->time)!=57)lv_obj_set_pos(r->time,left,57);
+        if(refresh_root)lv_obj_update_layout(r->percent);
+        int pct_x=right-lv_obj_get_width(r->percent);
+        if(lv_obj_get_x(r->percent)!=pct_x || lv_obj_get_y(r->percent)!=44)lv_obj_set_pos(r->percent,pct_x,44);
+        if(refresh_root)lv_obj_update_layout(r->time);
+        int state_x=left+lv_obj_get_width(r->time)+6;
+        if(lv_obj_get_x(r->state)!=state_x || lv_obj_get_y(r->state)!=57)lv_obj_set_pos(r->state,state_x,57);
     }
     if(page_label) {
         char text[48];
         snprintf(text,sizeof text,"%02u — %02u  /  %02u",first==list.count?0:first+1,last,list.count);
-        lv_label_set_text(page_label,text);
+        ui_text(page_label,text);
     }
 }
-static void scrolled(lv_event_t *e){(void)e;layout_rows();}
+static void scrolled(lv_event_t *e){(void)e;layout_rows(false);}
 static void row_event(lv_event_t *e) {
     lv_event_code_t event=lv_event_get_code(e);
     // 退出后父级清理仍发送DELETE；此时页面指针已失效。/ Parent cleanup sends DELETE after exit clears page pointers.
@@ -171,9 +177,11 @@ static void row_event(lv_event_t *e) {
     lv_area_t viewport;lv_obj_get_coords(scroller,&viewport);
     int y=a.y1+86;
     if(y>=viewport.y2-14)return;
+    lv_layer_t *layer=lv_event_get_layer(e);
+    const lv_area_t *clip=&layer->_clip_area;
+    if(y+2<clip->y1 || y-14>clip->y2)return;
     lv_draw_line_dsc_t line;lv_draw_line_dsc_init(&line);
     line.base.obj=o;line.color=lv_color_hex(0x24272b);line.width=1;
-    lv_layer_t *layer=lv_event_get_layer(e);
     int inset=60;
     for(unsigned j=0;j<12;++j) {
         float t0=j/12.0f,t1=(j+1)/12.0f;
@@ -187,22 +195,22 @@ static void render_row(unsigned i) {
     if(!r->button)return;
     const stock_quote_t *q=&cached[i];
     bool available=has_quote[i];
-    lv_label_set_text(r->name,available&&name_supported(q->name)?q->name:list.symbols[i]);
-    lv_label_set_text(r->price,available?q->price:"--");
+    ui_text(r->name,available&&name_supported(q->name)?q->name:list.symbols[i]);
+    ui_text(r->price,available?q->price:"--");
     const lv_font_t *font=available&&strlen(q->price)>16?&font_stocks_12:available&&strlen(q->price)>12?&font_stocks_18:available&&strlen(q->price)>8?&font_stocks_24:&font_stocks_31;
-    lv_obj_set_style_text_font(r->price,font,0);
+    if(lv_obj_get_style_text_font(r->price,0)!=font)lv_obj_set_style_text_font(r->price,font,0);
     char text[48];
     snprintf(text,sizeof text,"%s / %s",list.symbols[i],available?q->currency:"---");
     for(char *at=text;*at;++at)*at=(char)toupper((unsigned char)*at);
-    lv_label_set_text(r->code,text);
+    ui_text(r->code,text);
     if(available)percent_text(text,q);else snprintf(text,sizeof text,"--");
-    lv_label_set_text(r->percent,text);
+    ui_text(r->percent,text);
     set_chip(r->percent,q,available);
-    lv_label_set_text(r->time,available?q->timestamp+5:words("尚无行情","No quote"));
-    lv_label_set_text(r->state,item_status(i));
+    ui_text(r->time,available?q->timestamp+5:words("尚无行情","No quote"));
+    ui_text(r->state,item_status(i));
     ui_obj_set_hidden(r->state,row_states[i]==STOCK_READY);
     bool failed=row_states[i]==STOCK_FAILED || row_states[i]==STOCK_OFFLINE;
-    lv_obj_set_style_text_color(r->state,lv_color_hex(failed?RISE:MUTED),0);
+    ui_text_color(r->state,failed?RISE:MUTED);
 }
 static void render_quote(void) {
     if(!name || !list.count)return;
@@ -227,7 +235,7 @@ static void render_quote(void) {
 }
 static void render(void) {
     if(!quote_view())return;
-    if(view==VIEW_LIST){for(unsigned i=0;i<list.count;++i)render_row(i);layout_rows();}
+    if(view==VIEW_LIST){for(unsigned i=0;i<list.count;++i)render_row(i);layout_rows(true);}
     else render_quote();
     if(summary && loaded) {
         unsigned ready=0,done=0;
@@ -296,7 +304,8 @@ static lv_obj_t *arc_button(const char *text,bool right,lv_event_cb_t cb) {
     lv_obj_t *o=lv_button_create(root);lv_obj_remove_style_all(o);
     lv_obj_set_pos(o,x,386);lv_obj_set_size(o,94,56);ui_obj_set_scrollable(o,false);
     lv_obj_add_flag(o,LV_OBJ_FLAG_ADV_HITTEST);lv_obj_set_ext_click_area(o,8);
-    lv_obj_add_event_cb(o,arc_control_event,LV_EVENT_ALL,(void *)(uintptr_t)right);
+    lv_obj_add_event_cb(o,arc_control_event,LV_EVENT_HIT_TEST,(void *)(uintptr_t)right);
+    lv_obj_add_event_cb(o,arc_control_event,LV_EVENT_DRAW_MAIN,(void *)(uintptr_t)right);
     lv_obj_add_event_cb(o,cb,LV_EVENT_CLICKED,NULL);
     lv_obj_set_style_opa(o,LV_OPA_50,LV_STATE_DISABLED);
     lv_obj_t *caption=label(o,text,&font_stocks_14,COL_TXT);lv_obj_update_layout(caption);
@@ -362,7 +371,8 @@ static void build_list(void) {
         lv_obj_set_size(r->button,426,STOCK_ROW_HEIGHT);ui_obj_set_scrollable(r->button,false);
         lv_obj_add_flag(r->button,LV_OBJ_FLAG_SNAPPABLE|LV_OBJ_FLAG_ADV_HITTEST);
         lv_obj_add_event_cb(r->button,choose,LV_EVENT_CLICKED,(void *)(uintptr_t)i);
-        lv_obj_add_event_cb(r->button,row_event,LV_EVENT_ALL,(void *)(uintptr_t)i);
+        lv_obj_add_event_cb(r->button,row_event,LV_EVENT_HIT_TEST,(void *)(uintptr_t)i);
+        lv_obj_add_event_cb(r->button,row_event,LV_EVENT_DRAW_MAIN,(void *)(uintptr_t)i);
         r->name=label(r->button,"",&font_stocks_22,COL_TXT);lv_obj_set_height(r->name,28);lv_label_set_long_mode(r->name,LV_LABEL_LONG_MODE_DOTS);
         r->price=label(r->button,"--",&font_stocks_31,COL_TXT);lv_obj_set_style_text_align(r->price,LV_TEXT_ALIGN_RIGHT,0);
         lv_label_set_long_mode(r->price,LV_LABEL_LONG_MODE_SCROLL_CIRCULAR);
@@ -493,7 +503,8 @@ static void add_symbol(lv_event_t *e) {
     lv_obj_set_style_bg_color(keyboard,lv_color_hex(0x252d38),LV_PART_ITEMS);
     lv_obj_set_style_text_color(keyboard,lv_color_hex(COL_TXT),LV_PART_ITEMS);
     lv_obj_set_style_border_width(keyboard,0,LV_PART_ITEMS);
-    lv_obj_add_event_cb(keyboard,keyboard_event,LV_EVENT_ALL,NULL);
+    lv_obj_add_event_cb(keyboard,keyboard_event,LV_EVENT_READY,NULL);
+    lv_obj_add_event_cb(keyboard,keyboard_event,LV_EVENT_CANCEL,NULL);
     configure_market();
 }
 static void enter(lv_obj_t *parent) {

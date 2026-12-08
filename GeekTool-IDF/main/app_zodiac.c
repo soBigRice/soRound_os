@@ -3,7 +3,13 @@
 #include "lvgl_compat.h"
 #include "zodiac_data.h"
 #include "settings.h"
+#include "ui_update.h"
+#include "src/misc/lv_text_private.h"
+#ifdef ESP_PLATFORM
+#include "esp_heap_caps.h"
+#endif
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <time.h>
 
@@ -15,8 +21,19 @@ static bool s_visible,s_waiting,s_ready,s_selecting,s_pending_start;
 static unsigned s_sign,s_category;
 static uint32_t s_token,s_started;
 static int s_day;
+#ifdef ESP_PLATFORM
+typedef struct { zodiac_data_t data; char copy[2048]; } zodiac_buf_t;
+static zodiac_buf_t *s_buf;
+#define Z_DATA (s_buf->data)
+#define Z_COPY (s_buf->copy)
+#define Z_COPY_SIZE (sizeof s_buf->copy)
+#else
 static zodiac_data_t s_data;
 static char s_copy[2048];
+#define Z_DATA s_data
+#define Z_COPY s_copy
+#define Z_COPY_SIZE (sizeof s_copy)
+#endif
 static const char *words(const char *en,const char *zh){return settings_lang()?zh:en;}
 static lv_obj_t *block(lv_obj_t *p,int x,int y,int w,int h) {
     lv_obj_t *o=lv_obj_create(p);lv_obj_remove_style_all(o);lv_obj_set_pos(o,x,y);lv_obj_set_size(o,w,h);
@@ -34,6 +51,9 @@ static lv_obj_t *button(lv_obj_t *p,const char *value,int x,int y,int w,lv_event
     lv_obj_t *t=label(o,value,0,5,w,&font_location_24,COL_TXT);ui_obj_set_event_bubble(t,true);return o;
 }
 static void line(lv_layer_t *layer,lv_obj_t *o,float x,float y,float x2,float y2,int width,uint32_t color) {
+    const lv_area_t *clip=&layer->_clip_area;
+    float pad=(float)(width+2);
+    if((x>x2?x:x2)+pad<clip->x1||(x<x2?x:x2)-pad>clip->x2||(y>y2?y:y2)+pad<clip->y1||(y<y2?y:y2)-pad>clip->y2)return;
     lv_draw_line_dsc_t d;lv_draw_line_dsc_init(&d);d.base.obj=o;d.width=width;d.color=lv_color_hex(color);
     d.round_start=d.round_end=true;d.p1=(lv_point_precise_t){x,y};d.p2=(lv_point_precise_t){x2,y2};
     lv_draw_line(layer,&d);
@@ -48,6 +68,9 @@ static void curve(lv_layer_t *l,lv_obj_t *o,int x,int y,const float *p) {
     }
 }
 static void arc(lv_layer_t *l,lv_obj_t *o,int x,int y,int radius,int start,int end,int width,uint32_t color) {
+    const lv_area_t *clip=&l->_clip_area;
+    int pad=radius+width+2;
+    if(x+pad<clip->x1||x-pad>clip->x2||y+pad<clip->y1||y-pad>clip->y2)return;
     lv_draw_arc_dsc_t d;lv_draw_arc_dsc_init(&d);d.base.obj=o;d.center=(lv_point_t){x,y};d.radius=radius;
     d.start_angle=start;d.end_angle=end;d.width=width;d.rounded=true;d.color=lv_color_hex(color);lv_draw_arc(l,&d);
 }
@@ -80,19 +103,29 @@ static void emblem_draw(lv_event_t *e) {
 }
 static void rating_draw(lv_event_t *e) {
     lv_obj_t *o=lv_event_get_target_obj(e);lv_layer_t *l=lv_event_get_layer(e);lv_area_t a;lv_obj_get_coords(o,&a);
-    unsigned score=lv_event_get_user_data(e)?4:s_ready?s_data.score[s_category]:UINT8_MAX;
+    unsigned score=lv_event_get_user_data(e)?4:
+#ifdef ESP_PLATFORM
+        (s_ready&&s_buf)?Z_DATA.score[s_category]:UINT8_MAX;
+#else
+        s_ready?Z_DATA.score[s_category]:UINT8_MAX;
+#endif
     for(unsigned i=0;i<5;++i)arc(l,o,a.x1+5+(int)i*16,a.y1+8,4,0,360,4,i<score&&score<=5?0xe5c38d:0x343438);
 }
 static int today(void) {
-    time_t now=time(NULL);struct tm day;localtime_r(&now,&day);
-    return (day.tm_year+1900)*10000+(day.tm_mon+1)*100+day.tm_mday;
+    static time_t s_cached_min = -1;
+    static int s_cached_day = 0;
+    time_t now=time(NULL), minute=now/60;
+    if(minute!=s_cached_min) {
+        struct tm day;localtime_r(&now,&day);
+        s_cached_day=(day.tm_year+1900)*10000+(day.tm_mon+1)*100+day.tm_mday;
+        s_cached_min=minute;
+    }
+    return s_cached_day;
 }
 static bool glyphs(const char *text) {
-    const unsigned char *p=(const unsigned char *)text;
-    while(*p) {
-        uint32_t cp=*p++;unsigned more=0;
-        if(cp>=0xf0){cp&=7;more=3;}else if(cp>=0xe0){cp&=15;more=2;}else if(cp>=0xc0){cp&=31;more=1;}
-        for(unsigned i=0;i<more;++i)cp=(cp<<6)|(*p++&63);
+    uint32_t offset=0;
+    while(text[offset]) {
+        uint32_t cp=lv_text_encoded_next(text,&offset);
         if(cp=='\n')continue;
         lv_font_glyph_dsc_t d;
         if(!lv_font_get_glyph_dsc(&font_answer_32,&d,cp,0)||d.is_placeholder)return false;
@@ -110,20 +143,23 @@ static void render(void) {
         lv_obj_set_style_text_color(lv_obj_get_child(g_tabs[i],0),lv_color_hex(selected?COL_TXT:0xaaa6a1),0);
     }
     lv_obj_invalidate(g_rating);
-    char rating[32];uint8_t n=s_data.score[s_category];
+#ifdef ESP_PLATFORM
+    if(!s_buf){lv_label_set_text(g_score,"");return;}
+#endif
+    char rating[32];uint8_t n=Z_DATA.score[s_category];
     snprintf(rating,sizeof rating,n<=5?"%u/5":"--/5",n<=5?n:0);
     lv_label_set_text(g_score,s_ready?rating:"");
     if(!s_ready)return;
-    char date[96];snprintf(date,sizeof date,settings_lang()?"%s · 今日":"%s · CN",s_data.date);
+    char date[96];snprintf(date,sizeof date,settings_lang()?"%s · 今日":"%s · CN",Z_DATA.date);
     lv_label_set_text(g_date,date);
     if(s_category==0) {
         // Keep the provider's Chinese original in both UI languages; never invent a translation.
-        snprintf(s_copy,sizeof s_copy,"%s\n%s\n\n幸运颜色：%s\n幸运数字：%s\n贵人星座：%s\n\n宜：%s\n忌：%s",
-            s_data.comment,s_data.body[0],s_data.color[0]?s_data.color:"--",s_data.number[0]?s_data.number:"--",
-            s_data.partner[0]?s_data.partner:"--",s_data.good[0]?s_data.good:"--",s_data.avoid[0]?s_data.avoid:"--");
-    }else snprintf(s_copy,sizeof s_copy,"%s",s_data.body[s_category]);
-    lv_label_set_text(g_body,!s_copy[0]?words("NO CONTENT","暂无内容"):
-        glyphs(s_copy)?s_copy:words("CONTENT UNAVAILABLE","内容暂不支持"));
+        snprintf(Z_COPY,Z_COPY_SIZE,"%s\n%s\n\n幸运颜色：%s\n幸运数字：%s\n贵人星座：%s\n\n宜：%s\n忌：%s",
+            Z_DATA.comment,Z_DATA.body[0],Z_DATA.color[0]?Z_DATA.color:"--",Z_DATA.number[0]?Z_DATA.number:"--",
+            Z_DATA.partner[0]?Z_DATA.partner:"--",Z_DATA.good[0]?Z_DATA.good:"--",Z_DATA.avoid[0]?Z_DATA.avoid:"--");
+    }else snprintf(Z_COPY,Z_COPY_SIZE,"%s",Z_DATA.body[s_category]);
+    lv_label_set_text(g_body,!Z_COPY[0]?words("NO CONTENT","暂无内容"):
+        glyphs(Z_COPY)?Z_COPY:words("CONTENT UNAVAILABLE","内容暂不支持"));
     lv_obj_scroll_to_y(g_scroll,0,LV_ANIM_OFF);
 }
 static void status(zodiac_state_t state) {
@@ -170,7 +206,12 @@ static void zodiac_tick(void) {
             if(s_waiting)s_started=lv_tick_get();
             status(next==ZODIAC_BUSY?ZODIAC_FAILED:next);return;
         }
-        zodiac_state_t state=zodiac_fetch_poll(s_token,&s_data);
+        zodiac_state_t state=
+#ifdef ESP_PLATFORM
+            s_buf?zodiac_fetch_poll(s_token,&Z_DATA):ZODIAC_FAILED;
+#else
+            zodiac_fetch_poll(s_token,&Z_DATA);
+#endif
         if(state==ZODIAC_READY){s_ready=true;s_waiting=false;render();}
         else if(state!=ZODIAC_LOADING||lv_tick_get()-s_started>=8500) {
             zodiac_fetch_cancel();s_waiting=false;status(ZODIAC_FAILED);
@@ -181,7 +222,10 @@ static bool zodiac_back(void) {
     if(!s_selecting)return false;
     s_selecting=false;ui_obj_set_hidden(g_picker,true);ui_obj_set_hidden(g_reading,false);return true;
 }
-static void zodiac_visibility(bool visible){s_visible=visible;}
+static void zodiac_visibility(bool visible){
+    s_visible=visible;
+    if(!visible && s_waiting){zodiac_fetch_cancel();s_waiting=s_pending_start=false;}
+}
 static void zodiac_build(lv_obj_t *parent) {
     s_visible=true;s_waiting=s_ready=s_selecting=s_pending_start=false;s_category=0;
     g_reading=block(parent,0,96,466,356);
@@ -219,9 +263,20 @@ static void zodiac_build(lv_obj_t *parent) {
     for(unsigned i=0;i<ZODIAC_COUNT;++i)g_choices[i]=button(list,settings_lang()?ZODIAC_ZH[i]:ZODIAC_EN[i],2,(int)i*48,274,choose,(void *)(uintptr_t)i);
     ui_obj_set_hidden(g_picker,true);
 }
-static void zodiac_enter(lv_obj_t *parent){zodiac_build(parent);render();refresh(NULL);}
+static void zodiac_enter(lv_obj_t *parent){
+#ifdef ESP_PLATFORM
+    if(!s_buf){
+        s_buf=heap_caps_calloc(1,sizeof *s_buf,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
+        if(!s_buf)s_buf=calloc(1,sizeof *s_buf);
+    }
+#endif
+    zodiac_build(parent);render();refresh(NULL);
+}
 static void zodiac_exit(void) {
-    zodiac_fetch_cancel();s_visible=s_waiting=s_ready=false;
+    zodiac_fetch_cancel();s_visible=s_waiting=s_ready=s_pending_start=false;
+#ifdef ESP_PLATFORM
+    heap_caps_free(s_buf);s_buf=NULL;
+#endif
     g_reading=g_picker=g_title=g_date=g_category=g_score=g_body=g_scroll=g_action=NULL;
     g_emblem=g_rating=NULL;memset(g_tabs,0,sizeof g_tabs);memset(g_choices,0,sizeof g_choices);
 }
@@ -229,9 +284,9 @@ const app_t app_zodiac={.name="Zodiac",.color=COL_TXT,.enter=zodiac_enter,.tick=
     .back=zodiac_back,.visibility=zodiac_visibility,.tick_period_ms=100};
 
 // 拍摄用RAM视图；不触发真实操作。/ RAM-only filming adapter; no real actions.
-static unsigned demo_zodiac_variant;
+static unsigned demo_zodiac_variant,demo_zodiac_last_cat;
 static void demo_zodiac_enter(lv_obj_t *parent,unsigned variant) {
-    demo_zodiac_variant=variant;zodiac_build(parent);
+    demo_zodiac_variant=variant;demo_zodiac_last_cat=UINT32_MAX;zodiac_build(parent);
     lv_obj_remove_event_cb(g_rating,rating_draw);lv_obj_add_event_cb(g_rating,rating_draw,LV_EVENT_DRAW_MAIN,(void *)1);
     if(variant==12){ui_obj_set_hidden(g_reading,true);ui_obj_set_hidden(g_picker,false);return;}
     lv_label_set_text(g_title,settings_lang()?ZODIAC_ZH[variant]:ZODIAC_EN[variant]);
@@ -240,10 +295,13 @@ static void demo_zodiac_enter(lv_obj_t *parent,unsigned variant) {
 }
 static void demo_zodiac_frame(uint32_t elapsed) {
     if(demo_zodiac_variant==12)return;
-    unsigned selected=elapsed/1300%5;const char *en[]={"Overall","Love","Work","Wealth","Health"};const char *zh[]={"综合运势","爱情运势","事业运势","财富运势","健康运势"};
-    lv_label_set_text(g_category,settings_lang()?zh[selected]:en[selected]);lv_label_set_text(g_score,"4 / 5");
-    lv_label_set_text(g_body,words("Take your time. Good things are on the way.","慢慢来，好事正在发生。"));
-    for(unsigned i=0;i<5;++i)lv_obj_set_style_bg_color(g_tabs[i],lv_color_hex(i==selected?0x52252c:0x171719),0);
+    unsigned selected=elapsed/1300%5;
+    if(selected==demo_zodiac_last_cat)return;
+    demo_zodiac_last_cat=selected;
+    const char *en[]={"Overall","Love","Work","Wealth","Health"};const char *zh[]={"综合运势","爱情运势","事业运势","财富运势","健康运势"};
+    ui_text(g_category,settings_lang()?zh[selected]:en[selected]);ui_text(g_score,"4 / 5");
+    ui_text(g_body,words("Take your time. Good things are on the way.","慢慢来，好事正在发生。"));
+    for(unsigned i=0;i<5;++i)ui_bg_color(g_tabs[i],i==selected?0x52252c:0x171719);
 }
 static void demo_zodiac_exit(void){s_visible=s_waiting=s_ready=false;g_reading=g_picker=g_title=g_date=g_category=g_score=g_body=g_scroll=g_action=g_emblem=g_rating=NULL;memset(g_tabs,0,sizeof g_tabs);memset(g_choices,0,sizeof g_choices);}
 const demo_page_t demo_zodiac={.count=13,.enter=demo_zodiac_enter,.frame=demo_zodiac_frame,.exit=demo_zodiac_exit};

@@ -20,7 +20,7 @@ static uint64_t monotonic_ms(void) {
     return (uint64_t)time.tv_sec*1000u+(uint64_t)time.tv_nsec/1000000u;
 }
 SemaphoreHandle_t xSemaphoreCreateMutexStatic(StaticSemaphore_t *storage) {
-    assert(fixture_critical_depth==1);++create_calls;if(create_fail)return NULL;
+    assert(fixture_critical_depth==0);++create_calls;if(create_fail)return NULL;
     assert(!storage->initialized);assert(pthread_mutex_init(&storage->native,NULL)==0);storage->initialized=true;return storage;
 }
 int xSemaphoreTake(SemaphoreHandle_t mutex,TickType_t ticks) {

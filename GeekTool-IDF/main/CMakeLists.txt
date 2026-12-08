@@ -17,6 +17,7 @@ idf_component_register(
          "app_stocks.c" "stocks_data.c" "stocks_store.c" "stocks_fetch.c" "font_stocks.c" "font_stocks_cjk.c" "font_stocks_cjk_22.c"
          "app_mimi.c" "mimi_pet.c" "mimi_motion.c" "font_mimi.c"
          "mimi_assets.c" "mimi_prepare.c" "mimi_pipeline.c" "mimi_render.c"
+         "app_vehicle.c" "vehicle_dial.c"
     INCLUDE_DIRS "."
     REQUIRES esp_lcd esp_driver_spi esp_driver_i2c esp_driver_gpio esp_lvgl_port nvs_flash
              esp_timer esp_psram spi_flash esp_hw_support esp_system esp_common

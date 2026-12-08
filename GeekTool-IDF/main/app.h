@@ -65,6 +65,7 @@ extern const app_t app_focus;
 extern const app_t app_capsules;
 extern const app_t app_stocks;
 extern const app_t app_mimi;
+extern const app_t app_vehicle;
 extern const app_t *const APPS[];
 extern const int APP_COUNT;
 uint32_t launcher_heartbeat(void);
@@ -82,3 +83,5 @@ void launcher_set_app_fullscreen(bool fullscreen); // App独占圆屏，退出�
 
 bool launcher_demo_active(void);    // 拍摄会话；BOOT短按退出。/ BOOT exits a filming session.
 bool launcher_app_visible(void);    // 当前 app 没被锁屏/快捷面板遮挡
+void launcher_touch_boost(void);    // 触摸触发立即升频到 240MHz，减少首帧迟滞
+void launcher_set_screen_off(bool off); // 熄屏时放缓后台轮询定时器以配合 light sleep

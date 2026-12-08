@@ -13,9 +13,9 @@
 #define CHIP_DX     118            // 左右两侧 chip 的水平偏移
 #define CHIP_Y      150            // chip 顶部 y(挂在最宽的竖直中段,圆屏不会被裁)
 
-typedef struct { lv_obj_t *btn, *icon; } chip_t;
+typedef struct { lv_obj_t *btn, *icon, *lbl; } chip_t;
 
-static lv_obj_t *qp_panel, *qp_bright;
+static lv_obj_t *qp_panel, *qp_bright, *qp_bright_lbl, *qp_hint;
 static chip_t    qp_wifi, qp_aod, qp_silent;
 static bool      qp_open;
 
@@ -44,11 +44,11 @@ static chip_t mk_chip(lv_obj_t *par, const char *sym, const char *label, int dx,
     lv_label_set_text(c.icon, sym);
     lv_obj_center(c.icon);
 
-    lv_obj_t *t = lv_label_create(par);
-    lv_obj_set_style_text_font(t, UI_FONT_M, 0);
-    lv_obj_set_style_text_color(t, lv_color_hex(COL_TXT2), 0);
-    lv_label_set_text(t, label);
-    lv_obj_align(t, LV_ALIGN_TOP_MID, dx, CHIP_Y + CHIP_SZ + 8);
+    c.lbl = lv_label_create(par);
+    lv_obj_set_style_text_font(c.lbl, UI_FONT_M, 0);
+    lv_obj_set_style_text_color(c.lbl, lv_color_hex(COL_TXT2), 0);
+    lv_label_set_text(c.lbl, label);
+    lv_obj_align(c.lbl, LV_ALIGN_TOP_MID, dx, CHIP_Y + CHIP_SZ + 8);
     return c;
 }
 
@@ -95,6 +95,11 @@ static void qp_sync(void) {
     lv_label_set_text(qp_silent.icon, s ? LV_SYMBOL_MUTE : LV_SYMBOL_BELL);
     chip_set(&qp_silent, s);
     lv_slider_set_value(qp_bright, settings_brightness(), LV_ANIM_OFF);
+    lv_label_set_text(qp_wifi.lbl,   settings_lang() ? "WiFi" : "wifi");
+    lv_label_set_text(qp_aod.lbl,    tr(S_ALWAYS_ON));
+    lv_label_set_text(qp_silent.lbl, tr(S_SILENT));
+    lv_label_set_text(qp_bright_lbl, tr(S_BRIGHTNESS));
+    lv_label_set_text_fmt(qp_hint,   LV_SYMBOL_UP "  %s", tr(S_REMOTE_CLOSE));
 }
 
 /* ---- 下拉/收起动画(整块面板 translate_y) ---- */
@@ -178,11 +183,11 @@ void quickpanel_init(lv_obj_t *parent) {
     qp_silent = mk_chip(qp_panel, LV_SYMBOL_BELL,     "silent",    CHIP_DX,  silent_cb);
 
     // 亮度滑条
-    lv_obj_t *bl = lv_label_create(qp_panel);
-    lv_obj_set_style_text_font(bl, UI_FONT_M, 0);
-    lv_obj_set_style_text_color(bl, lv_color_hex(COL_TXT2), 0);
-    lv_label_set_text(bl, "brightness");
-    lv_obj_align(bl, LV_ALIGN_TOP_MID, 0, 300);
+    qp_bright_lbl = lv_label_create(qp_panel);
+    lv_obj_set_style_text_font(qp_bright_lbl, UI_FONT_M, 0);
+    lv_obj_set_style_text_color(qp_bright_lbl, lv_color_hex(COL_TXT2), 0);
+    lv_label_set_text(qp_bright_lbl, tr(S_BRIGHTNESS));
+    lv_obj_align(qp_bright_lbl, LV_ALIGN_TOP_MID, 0, 300);
 
     qp_bright = lv_slider_create(qp_panel);
     lv_obj_set_width(qp_bright, 260);
@@ -196,11 +201,11 @@ void quickpanel_init(lv_obj_t *parent) {
     lv_obj_add_event_cb(qp_bright, bright_released, LV_EVENT_RELEASED, NULL);
 
     // 底部提示:上滑收起
-    lv_obj_t *hint = lv_label_create(qp_panel);
-    lv_obj_set_style_text_font(hint, UI_FONT_M, 0);
-    lv_obj_set_style_text_color(hint, lv_color_hex(COL_TXT2), 0);
-    lv_label_set_text(hint, LV_SYMBOL_UP "  close");
-    lv_obj_align(hint, LV_ALIGN_TOP_MID, 0, 392);
+    qp_hint = lv_label_create(qp_panel);
+    lv_obj_set_style_text_font(qp_hint, UI_FONT_M, 0);
+    lv_obj_set_style_text_color(qp_hint, lv_color_hex(COL_TXT2), 0);
+    lv_label_set_text_fmt(qp_hint, LV_SYMBOL_UP "  %s", tr(S_REMOTE_CLOSE));
+    lv_obj_align(qp_hint, LV_ALIGN_TOP_MID, 0, 392);
 
     qp_sync();
     quickpanel_hide();   // 初始:移到屏幕上方 + 隐藏,等下拉

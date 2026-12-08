@@ -237,14 +237,9 @@ static float quadratic(float a, float b, float c, float t)
 
 static void clipped_sun(const wfs_draw_t *d, float cx, float cy, float radius, uint32_t color)
 {
-    wfs_point_t points[96];
-    for (int i = 0; i < 96; ++i) {
-        float a = i * SCENE_TAU / 96.0f;
-        points[i] = (wfs_point_t){cx + cosf(a) * radius, cy + sinf(a) * radius};
-    }
-    // 日月靠近屏幕边缘时也通过同一圆形几何裁切。
-    // Sun/moon silhouettes use the same circular geometry clipping near the screen edge.
-    wfs_poly(d, points, 96, color);
+    // 日月靠近屏幕边缘时通过 wfs_disc 的圆形几何裁切，无需 96 边形扫描线。
+    // Sun/moon silhouettes use wfs_disc's built-in circular geometry clipping directly.
+    wfs_disc(d, cx, cy, radius, color);
 }
 
 static void horizon_band(const wfs_draw_t *d, int band, uint32_t color)
@@ -256,6 +251,7 @@ static void horizon_band(const wfs_draw_t *d, int band, uint32_t color)
         {389, 120, 357, 270, 389, 420, 378}
     };
     const float *v = curves[band];
+    if (d->y + wfs_scaled(d, v[2]) - 2 > d->layer->_clip_area.y2) return;
     wfs_point_t points[51];
     int count = 0;
     for (int i = 0; i <= 24; ++i) {
@@ -318,6 +314,9 @@ static void tide(const wfs_draw_t *d, const watchface_data_t *data)
     // Waves breathe with clock seconds; there is no tide data source or sea-level measurement.
     for (int k = 0; k < 7; ++k) {
         float y = 289 + k * 19;
+        if (d->y + wfs_scaled(d, y - 36.0f) - 2 > d->layer->_clip_area.y2 ||
+            d->y + wfs_scaled(d, y + 36.0f) + 2 < d->layer->_clip_area.y1)
+            continue;
         float offset = sinf(data->time.tm_sec * SCENE_TAU / 60.0f + k * 0.7f) * 9;
         const wfs_point_t points[] = {
             {-30, y}, {50, y - 24 + offset}, {105, y + 24 + offset}, {185, y},

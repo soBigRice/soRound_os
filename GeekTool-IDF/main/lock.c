@@ -8,6 +8,9 @@
 #include "settings.h"
 #include "app.h"
 #include "buttons.h"
+#ifdef ESP_PLATFORM
+#include "imu.h"
+#endif
 
 #define AOD_MS     12000   // 空闲进入低功耗"平静"态(变暗 + 停止闪烁 + 按分钟刷新)
 #define SLEEP_MS   30000   // 仅"自动熄屏"模式:空闲再久则熄屏
@@ -16,6 +19,7 @@
 static bool s_locked = false;
 typedef enum { SCR_FULL, SCR_CALM, SCR_OFF } scr_t;
 static scr_t s_scr = SCR_FULL;
+static lv_timer_t *s_button_timer, *s_power_timer;
 
 static void set_screen(scr_t s) {
     if (s == s_scr) return;
@@ -27,6 +31,13 @@ static void set_screen(scr_t s) {
         case SCR_CALM: watchface_set_sleep(false); watchface_set_aod(true);  display_sleep(false); display_set_brightness(BR_DIM);                break;
         case SCR_OFF:  display_set_brightness(0); display_sleep(true); watchface_set_sleep(true);                                                 break;
     }
+#ifdef ESP_PLATFORM
+    bool off = (s == SCR_OFF);
+    imu_set_sleep(off);
+    launcher_set_screen_off(off);
+    if (s_power_timer)  lv_timer_set_period(s_power_timer,  off ? 2000 : 300);
+    if (s_button_timer) lv_timer_set_period(s_button_timer, off ? 50   : 20);
+#endif
 }
 
 void lock_set(bool locked) {
@@ -66,7 +77,12 @@ static void button_cb(lv_timer_t *t) {
     if (ev == BUTTON_SHORT && !identity_boot_active()) {
         if(launcher_demo_active())go_home();else lock_set(!s_locked);
     }
-    else if (ev == BUTTON_LONG) power_off();
+    else if (ev == BUTTON_LONG) {
+#ifdef ESP_PLATFORM
+        if (!identity_boot_active()) go_home();
+#endif
+        power_off();
+    }
 }
 
 bool lock_init(void) {
@@ -74,7 +90,7 @@ bool lock_init(void) {
     // 不再挂上滑解锁手势;解锁用 BOOT 短按(见 button_cb)
 
     buttons_init();
-    lv_timer_t *buttons=lv_timer_create(button_cb,20,NULL);
-    lv_timer_t *power=lv_timer_create(powersave_cb,300,NULL);
-    return buttons && power;
+    s_button_timer=lv_timer_create(button_cb,20,NULL);
+    s_power_timer=lv_timer_create(powersave_cb,300,NULL);
+    return s_button_timer && s_power_timer;
 }

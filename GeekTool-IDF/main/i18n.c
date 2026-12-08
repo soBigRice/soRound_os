@@ -133,6 +133,7 @@ static const char *const APP_ZH[][2] = {
     { "Watchfaces", "表盘" },
     { "Stocks", "股票" },
     { "Mimi", "小咪" },
+    { "Instruments", "仪表" },
 };
 
 const char *tr(str_id_t id) {

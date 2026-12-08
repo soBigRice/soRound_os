@@ -17,9 +17,15 @@ static const char *TAG = "img";
 #define IMG_H     466
 #define IMG_PATH  "/img/bg.jpg"
 #define IMG_MAX   (2 * 1024 * 1024)   // 输入 JPEG 上限
-// esp_jpeg(本板用 ROM TJpgDec,JD_FORMAT=0)以 swap=0 输出小端 RGB565,正好是 LVGL 原生格式;
-// 屏端口的 swap_bytes=true 是统一的下游处理(UI 也走它),所以这里必须 0。设 1 会得到"法线贴图"般的乱色。
+// 真机显示端口直接按 LV_COLOR_FORMAT_RGB565_SWAPPED 渲染，JPEG 解码阶段直接输出大端字节序，
+// 使全屏图片表盘走 LVGL 零交换 memcpy 快速路径；主机测试夹具仍保持小端 RGB565 契约。
+#ifdef ESP_PLATFORM
+#define IMG_SWAP  1
+#define IMG_CF    LV_COLOR_FORMAT_RGB565_SWAPPED
+#else
 #define IMG_SWAP  0
+#define IMG_CF    LV_COLOR_FORMAT_RGB565
+#endif
 
 static lv_image_dsc_t s_dsc;
 static portMUX_TYPE s_mux = portMUX_INITIALIZER_UNLOCKED;
@@ -66,18 +72,18 @@ static const lv_image_dsc_t *decode_image(void) {
     esp_jpeg_image_output_t info = { 0 };
     esp_err_t e = esp_jpeg_decode(&cfg, &info);
     free(in);
-    if (e != ESP_OK) {
-        ESP_LOGW(TAG, "jpeg decode failed: %s (need baseline %dx%d JPEG)", esp_err_to_name(e), IMG_W, IMG_H);
+    if (e != ESP_OK || info.width != IMG_W || info.height != IMG_H) {
+        ESP_LOGW(TAG, "jpeg decode failed: %s (%dx%d, need baseline %dx%d JPEG)", esp_err_to_name(e), info.width, info.height, IMG_W, IMG_H);
         free(out);
         return NULL;
     }
     ESP_LOGI(TAG, "decoded %dx%d", info.width, info.height);
 
     s_dsc.header.magic  = LV_IMAGE_HEADER_MAGIC;
-    s_dsc.header.cf     = LV_COLOR_FORMAT_RGB565;
-    s_dsc.header.w      = info.width  ? info.width  : IMG_W;
-    s_dsc.header.h      = info.height ? info.height : IMG_H;
-    s_dsc.header.stride = s_dsc.header.w * 2;
+    s_dsc.header.cf     = IMG_CF;
+    s_dsc.header.w      = IMG_W;
+    s_dsc.header.h      = IMG_H;
+    s_dsc.header.stride = IMG_W * 2;
     s_dsc.data          = out;
     s_dsc.data_size     = outsz;
     return &s_dsc;
@@ -94,7 +100,12 @@ const lv_image_dsc_t *img_store_face_image(void) {
     bool done = s_done, ok = s_ok, start = !s_started;
     s_started = true;
     portEXIT_CRITICAL(&s_mux);
-    if (start && xTaskCreate(decode_task, "image_decode", 4096, NULL, 2, NULL) != pdPASS) {
+#ifdef ESP_PLATFORM
+    bool task_ok = !start || xTaskCreatePinnedToCore(decode_task, "image_decode", 4096, NULL, 2, NULL, 0) == pdPASS;
+#else
+    bool task_ok = !start || xTaskCreate(decode_task, "image_decode", 4096, NULL, 2, NULL) == pdPASS;
+#endif
+    if (!task_ok) {
         ESP_LOGW(TAG, "image decode task allocation failed");
         portENTER_CRITICAL(&s_mux); s_done = true; s_ok = false; portEXIT_CRITICAL(&s_mux);
     }
@@ -119,7 +130,7 @@ static void default_decode_task(void *arg) {
             .out_format=JPEG_IMAGE_FORMAT_RGB565,.out_scale=JPEG_IMAGE_SCALE_0,.flags={.swap_color_bytes=IMG_SWAP}};
         esp_jpeg_image_output_t info={0};
         ok=esp_jpeg_decode(&cfg,&info)==ESP_OK&&info.width==IMG_W&&info.height==IMG_H;
-        if(ok)s_defaults[theme]=(lv_image_dsc_t){.header={.magic=LV_IMAGE_HEADER_MAGIC,.cf=LV_COLOR_FORMAT_RGB565,
+        if(ok)s_defaults[theme]=(lv_image_dsc_t){.header={.magic=LV_IMAGE_HEADER_MAGIC,.cf=IMG_CF,
             .w=IMG_W,.h=IMG_H,.stride=IMG_W*2},.data=out,.data_size=size};
         else free(out);
     }
@@ -135,7 +146,12 @@ const lv_image_dsc_t *img_store_face_image_for(int theme) {
     portENTER_CRITICAL(&s_mux);
     bool done=s_default_done[theme],ok=s_default_ok[theme],start=!s_default_started[theme];
     s_default_started[theme]=true;portEXIT_CRITICAL(&s_mux);
-    if(start&&xTaskCreate(default_decode_task,"face_background",4096,(void *)(intptr_t)theme,2,NULL)!=pdPASS) {
+#ifdef ESP_PLATFORM
+    bool task_ok = !start || xTaskCreatePinnedToCore(default_decode_task,"face_background",4096,(void *)(intptr_t)theme,2,NULL,0)==pdPASS;
+#else
+    bool task_ok = !start || xTaskCreate(default_decode_task,"face_background",4096,(void *)(intptr_t)theme,2,NULL)==pdPASS;
+#endif
+    if(!task_ok) {
         ESP_LOGW(TAG,"default background task allocation failed");
         portENTER_CRITICAL(&s_mux);s_default_done[theme]=true;portEXIT_CRITICAL(&s_mux);
     }

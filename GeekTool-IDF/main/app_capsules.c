@@ -95,10 +95,16 @@ static void page_click(lv_event_t *e) {
     if(direction>0 && s_page+1<pages)s_page++;
     s_delete=-1;capsules_tick();
 }
+static void set_centered_text(lv_obj_t *label,const char *text,int cx,int cy) {
+    if(strcmp(lv_label_get_text(label),text)!=0) {
+        ui_text(label,text);
+        tools_label_center(label,cx,cy);
+    }
+}
 static void list_refresh(void) {
     ui_obj_set_hidden(g_empty,s_view.catalog.count!=0);
     char text[60];snprintf(text,sizeof text,"%u / 32     %.1f MB",s_view.catalog.count,s_view.catalog.free_bytes/1048576.0);
-    ui_text(g_space,text);tools_label_center(g_space,233,63);
+    set_centered_text(g_space,text,233,63);
     if(s_page*3>=s_view.catalog.count)s_page=0;
     for(unsigned row=0;row<3;++row) {
         unsigned i=s_page*3+row;ui_obj_set_hidden(g_rows[row],i>=s_view.catalog.count);
@@ -108,11 +114,11 @@ static void list_refresh(void) {
         if(s_delete==(int)i)snprintf(text,sizeof text,"%s",tools_text("DELETE THIS CLIP?","删除这条录音"));
         else if(entry->created>1577836800)strftime(text,sizeof text,"%m.%d   %H:%M",&date);
         else snprintf(text,sizeof text,"CAPSULE %u",i+1);
-        ui_text(g_row_names[row],text);tools_label_center(g_row_names[row],134,17);
+        set_centered_text(g_row_names[row],text,134,17);
         if(s_delete==(int)i)snprintf(text,sizeof text,"%s",tools_text("Tap again to confirm","再次点击确认"));
         else if(!entry->valid)snprintf(text,sizeof text,"%s",tools_text("DAMAGED CLIP","损坏录音"));
         else snprintf(text,sizeof text,"%02lu:%02lu  ·  %.0f KB",(unsigned long)(entry->bytes/32000/60),(unsigned long)(entry->bytes/32000%60),entry->bytes/1024.0);
-        ui_text(g_row_times[row],text);tools_label_center(g_row_times[row],134,42);
+        set_centered_text(g_row_times[row],text,134,42);
         lv_color_t color=lv_color_hex(s_delete==(int)i?0xff4d36:TOOLS_WHITE);
         if(!lv_color_eq(lv_obj_get_style_text_color(g_row_names[row],0),color))lv_obj_set_style_text_color(g_row_names[row],color,0);
     }
@@ -125,10 +131,10 @@ static void capsules_render(bool refresh_snapshot) {
     if(s_listing){list_refresh();return;}
     uint32_t seconds=s_view.samples/CAPSULE_RATE;char text[40];
     snprintf(text,sizeof text,"%02lu",(unsigned long)(seconds/60));
-    ui_text(g_time,text);tools_label_center(g_time,185,169);
+    set_centered_text(g_time,text,185,169);
     snprintf(text,sizeof text,"%02lu",(unsigned long)(seconds%60));
-    ui_text(g_seconds,text);tools_label_center(g_seconds,281,169);
-    ui_text(g_hint,status_text());tools_label_center(g_hint,233,217);
+    set_centered_text(g_seconds,text,281,169);
+    set_centered_text(g_hint,status_text(),233,217);
     // 波形颜色依赖录音状态，按钮依赖状态/错误；静止轮询不重画，真实状态变化不能漏画。
     // Wave colors depend on recording, and the button on state/result; repaint real transitions only.
     if(was_recording!=recording() || memcmp(s_wave,s_view.waveform,sizeof s_wave)){memcpy(s_wave,s_view.waveform,sizeof s_wave);lv_obj_invalidate(g_wave);}
@@ -173,7 +179,11 @@ static void capsules_build(lv_obj_t *parent) {
 static void capsules_enter(lv_obj_t *parent){capsules_build(parent);capsule_recorder_enter();capsules_tick();}
 static bool capsules_back(void){if(s_listing){show_list(false);return true;}return false;}
 static void capsules_visibility(bool visible){s_visible=visible;if(!visible && busy())(void)capsule_recorder_stop();}
-static void capsules_exit(void){capsule_recorder_exit();g_main=g_wave=g_time=g_seconds=g_hint=g_date=g_record=g_list=g_space=g_empty=NULL;}
+static void capsules_clear_widgets(void) {
+    g_main=g_wave=g_time=g_seconds=g_hint=g_date=g_record=g_list=g_space=g_empty=NULL;
+    memset(g_rows,0,sizeof g_rows);memset(g_row_names,0,sizeof g_row_names);memset(g_row_times,0,sizeof g_row_times);
+}
+static void capsules_exit(void){capsule_recorder_exit();capsules_clear_widgets();}
 const app_t app_capsules={.name="Capsules",.color=COL_TXT,.enter=capsules_enter,.tick=capsules_tick,.exit=capsules_exit,
     .back=capsules_back,.visibility=capsules_visibility,.tick_period_ms=50};
 
@@ -183,11 +193,12 @@ static void demo_capsules_enter(lv_obj_t *parent,unsigned variant) {
     demo_capsules_variant=variant;capsules_build(parent);s_view.state=variant==1?CAPSULE_PLAYING:CAPSULE_RECORDING;s_view.result=CAPSULE_OK;
     if(variant==2){s_listing=true;ui_obj_set_hidden(g_main,true);ui_obj_set_hidden(g_list,false);s_view.catalog.count=3;s_view.catalog.free_bytes=5*1024*1024;
         for(unsigned i=0;i<3;++i)s_view.catalog.entries[i]=(capsule_entry_t){.bytes=32000*(12+i*7),.created=1792634880+(time_t)i*3600,.valid=true};}
+    lv_obj_invalidate(g_record);
 }
 static void demo_capsules_frame(uint32_t elapsed) {
     s_view.samples=(12+elapsed/1000)*CAPSULE_RATE;
     for(unsigned i=0;i<32;++i)s_view.waveform[i]=(uint8_t)(30+(elapsed/17+i*29)%180);
-    capsules_render(false);lv_obj_invalidate(g_record);
+    capsules_render(false);
 }
-static void demo_capsules_exit(void){s_visible=false;g_main=g_wave=g_time=g_seconds=g_hint=g_date=g_record=g_list=g_space=g_empty=NULL;}
+static void demo_capsules_exit(void){s_visible=false;capsules_clear_widgets();}
 const demo_page_t demo_capsules={.count=3,.enter=demo_capsules_enter,.frame=demo_capsules_frame,.exit=demo_capsules_exit};

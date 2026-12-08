@@ -92,11 +92,12 @@ mimi_pipeline_t *mimi_pipeline_create(const char *path){
     return p;
 }
 static bool same_snapshot(const mimi_pet_t *old,const mimi_pet_t *current,uint32_t pose_ms){
-    size_t at=offsetof(mimi_pet_t,motion_ms),after=at+sizeof current->motion_ms;
-    // motion_ms使用量化时刻比较，其余完整快照逐字节比较；无需在UI栈上再复制一份大结构。
-    // Compare quantized motion time and every other snapshot byte without another large UI-stack copy.
-    return old->motion_ms==pose_ms&&!memcmp(old,current,at)&&
-           !memcmp((const uint8_t*)old+after,(const uint8_t*)current+after,sizeof *current-after);
+    // 只比较影响渲染的视觉输入，忽略 clock/mood_ms/quiet_ms/blink_ms 等纯计时字段，避免同 50ms 量化帧重复解压与光栅化。
+    // Compare only render-visible inputs so advancing timers within one 50ms pose bucket do not trigger redundant decompression/rasterization.
+    return old->motion==current->motion&&old->motion_active==current->motion_active&&
+           old->motion_ms==pose_ms&&old->gaze_x==current->gaze_x&&
+           old->gaze_y==current->gaze_y&&old->lid==current->lid&&
+           !memcmp(old->eyes,current->eyes,sizeof old->eyes);
 }
 static void submit(mimi_pipeline_t *p,unsigned index,uint32_t pose_ms,const mimi_pet_t *pet){
     if(p->pending>=0||p->closing||p->failed)return;

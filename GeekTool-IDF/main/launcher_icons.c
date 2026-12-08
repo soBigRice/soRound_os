@@ -48,8 +48,11 @@ static void icon_event(const lv_obj_class_t *cls,lv_event_t *e) {
     lv_obj_t *obj=lv_event_get_target_obj(e);lv_area_t a;lv_obj_get_coords(obj,&a);
     // 保留现有父层整体透明度，避免红白交界在切换时二次变亮。
     // Preserve parent-layer opacity so white/red joins do not brighten during the swap.
-    lv_draw_line_dsc_t d;lv_draw_line_dsc_init(&d);lv_obj_init_draw_line_dsc(obj,LV_PART_MAIN,&d);
-    ink_t p={obj,lv_event_get_layer(e),a.x1,a.y1,d.opa};paint(&p,((icon_t *)obj)->kind);
+    lv_opa_t opa=lv_obj_get_style_opa_recursive(obj,LV_PART_MAIN);
+    ink_t p={obj,lv_event_get_layer(e),a.x1,a.y1,opa};paint(&p,((icon_t *)obj)->kind);
+}
+bool launcher_icon_needs_layer(launcher_icon_t kind) {
+    return (unsigned)kind<LAUNCHER_ICON_COUNT && launcher_artwork[kind].red!=NULL;
 }
 static const lv_obj_class_t icon_class={
     .base_class=&lv_obj_class,.event_cb=icon_event,.instance_size=sizeof(icon_t),.name="launcher_icon"

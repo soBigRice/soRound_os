@@ -19,20 +19,31 @@ LV_FONT_DECLARE(font_wx_detail_20);
 typedef struct {lv_layer_t *layer;lv_obj_t *obj;int x,y;lv_opa_t opa;} paint_t;
 static const char *words(const char *en,const char *zh) {return settings_lang()?zh:en;}
 static void text(paint_t *p,const char *s,int cx,int cy,const lv_font_t *font,uint32_t color) {
+    const lv_area_t *clip=&p->layer->_clip_area;
+    int half_h=font->line_height/2+4;
+    if(p->y+cy+half_h<clip->y1 || p->y+cy-half_h>clip->y2)return;
     lv_point_t size;lv_text_get_size(&size,s,font,0,0,450,LV_TEXT_FLAG_NONE);
     lv_area_t a={p->x+cx-size.x/2,p->y+cy-size.y/2,p->x+cx-size.x/2+size.x-1,p->y+cy-size.y/2+size.y-1};
+    if(a.x2<clip->x1 || a.x1>clip->x2 || a.y2<clip->y1 || a.y1>clip->y2)return;
     lv_draw_label_dsc_t d;lv_draw_label_dsc_init(&d);d.base.obj=p->obj;
     d.font=font;d.color=lv_color_hex(color);d.opa=p->opa;d.text=s;d.text_local=true;
     lv_draw_label(p->layer,&d,&a);
 }
 static void line(paint_t *p,int x1,int y1,int x2,int y2,int width,uint32_t color) {
+    const lv_area_t *clip=&p->layer->_clip_area;
+    int pad=width+1;
+    if(p->x+LV_MAX(x1,x2)+pad<clip->x1 || p->x+LV_MIN(x1,x2)-pad>clip->x2 ||
+       p->y+LV_MAX(y1,y2)+pad<clip->y1 || p->y+LV_MIN(y1,y2)-pad>clip->y2)return;
     lv_draw_line_dsc_t d;lv_draw_line_dsc_init(&d);d.base.obj=p->obj;
     d.p1=(lv_point_precise_t){p->x+x1,p->y+y1};d.p2=(lv_point_precise_t){p->x+x2,p->y+y2};
     d.width=width;d.color=lv_color_hex(color);d.opa=p->opa;d.round_start=d.round_end=true;lv_draw_line(p->layer,&d);
 }
 static void rect(paint_t *p,int x,int y,int width,int height,int radius,uint32_t color) {
+    lv_area_t a={p->x+x,p->y+y,p->x+x+width-1,p->y+y+height-1};
+    const lv_area_t *clip=&p->layer->_clip_area;
+    if(a.x2<clip->x1 || a.x1>clip->x2 || a.y2<clip->y1 || a.y1>clip->y2)return;
     lv_draw_rect_dsc_t d;lv_draw_rect_dsc_init(&d);d.base.obj=p->obj;d.bg_color=lv_color_hex(color);d.bg_opa=p->opa;d.radius=radius;
-    lv_area_t a={p->x+x,p->y+y,p->x+x+width-1,p->y+y+height-1};lv_draw_rect(p->layer,&d,&a);
+    lv_draw_rect(p->layer,&d,&a);
 }
 static void dot(paint_t *p,int x,int y,int radius,uint32_t color) {rect(p,x-radius,y-radius,radius*2,radius*2,LV_RADIUS_CIRCLE,color);}
 static void number(char *out,size_t size,float value,int decimals) {
@@ -112,11 +123,13 @@ static void hourly_draw(paint_t *p,const weather_data_t *d,float reveal) {
 static void mini_icon(paint_t *p,int code,int cx,int cy) {
     const weather_artwork_t *art=weather_artwork_for(code,true);
     if(!art) {for(int k=-1;k<=1;++k)dot(p,cx+k*6,cy,2,MUTED);return;}
+    int scaled_w=(int)(art->image->header.w*56/256),scaled_h=(int)(art->image->header.h*56/256);
+    int x1=p->x+cx-scaled_w/2,y1=p->y+cy-scaled_h/2;
+    const lv_area_t *clip=&p->layer->_clip_area;
+    if(x1+scaled_w+2<clip->x1 || x1-2>clip->x2 || y1+scaled_h+2<clip->y1 || y1-2>clip->y2)return;
     lv_draw_image_dsc_t d;lv_draw_image_dsc_init(&d);d.base.obj=p->obj;d.src=art->image;d.opa=p->opa;
     d.scale_x=d.scale_y=56;d.pivot=(lv_point_t){0,0};
-    int scaled_w=(int)(art->image->header.w*56/256),scaled_h=(int)(art->image->header.h*56/256);
-    lv_area_t a={p->x+cx-scaled_w/2,p->y+cy-scaled_h/2,p->x+cx-scaled_w/2+(int)art->image->header.w-1,
-                 p->y+cy-scaled_h/2+(int)art->image->header.h-1};
+    lv_area_t a={x1,y1,x1+(int)art->image->header.w-1,y1+(int)art->image->header.h-1};
     lv_draw_image(p->layer,&d,&a);
 }
 static void daily_draw(paint_t *p,const weather_data_t *d,float reveal) {

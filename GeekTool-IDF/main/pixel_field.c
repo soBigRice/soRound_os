@@ -11,8 +11,9 @@ static void confine(pixel_field_tile_t *tile) {
     tile->x = bounded(tile->x, 48, 418);
     tile->y = bounded(tile->y, 122, 329);
     float dx = tile->x - 233, dy = tile->y - 233;
-    float distance = hypotf(dx, dy);
-    if (distance > 190) {
+    float d2 = dx * dx + dy * dy;
+    if (d2 > 190.0f * 190.0f) {
+        float distance = sqrtf(d2);
         tile->x = 233 + dx * 190 / distance;
         tile->y = 233 + dy * 190 / distance;
         tile->vx *= .4f;
@@ -87,8 +88,9 @@ bool pixel_field_step(pixel_field_t *field, float seconds) {
         float fy = (tile->ty - tile->y) * .048f;
         if (field->touching) {
             float dx = tile->x - field->touch_x, dy = tile->y - field->touch_y;
-            float distance = hypotf(dx, dy);
-            if (distance < 65) {
+            float d2 = dx * dx + dy * dy;
+            if (d2 < 65.0f * 65.0f) {
+                float distance = sqrtf(d2);
                 // A tap at the exact cell center must still dislodge it deterministically.
                 if (distance < .01f) { dx = i % 2 ? 1 : -1; dy = 0; distance = 1; }
                 float force = (65 - distance) * .09f;

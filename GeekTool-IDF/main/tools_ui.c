@@ -22,7 +22,7 @@ void tools_label_center(lv_obj_t *label, int cx, int cy) {
 
 void tools_label_baseline(lv_obj_t *label, int x, int baseline) {
     const lv_font_t *font = lv_obj_get_style_text_font(label, 0);
-    lv_obj_set_align(label, LV_ALIGN_TOP_LEFT);
+    if(lv_obj_get_style_align(label,0)!=LV_ALIGN_TOP_LEFT)lv_obj_set_align(label, LV_ALIGN_TOP_LEFT);
     lv_obj_set_pos(label, x, baseline - (font->line_height - font->base_line));
 }
 
@@ -38,13 +38,18 @@ lv_obj_t *tools_label(lv_obj_t *parent, const char *text, const lv_font_t *font,
 }
 
 void tools_dot(lv_layer_t *layer, int x, int y, int diameter, uint32_t color) {
+    lv_area_t a = {x - diameter/2, y - diameter/2, x - diameter/2 + diameter-1, y - diameter/2 + diameter-1};
+    const lv_area_t *clip = &layer->_clip_area;
+    if (a.x2 < clip->x1 || a.x1 > clip->x2 || a.y2 < clip->y1 || a.y1 > clip->y2) return;
     lv_draw_rect_dsc_t d; lv_draw_rect_dsc_init(&d);
     d.radius = LV_RADIUS_CIRCLE; d.bg_color = lv_color_hex(color); d.bg_opa = LV_OPA_COVER;
-    lv_area_t a = {x - diameter/2, y - diameter/2, x - diameter/2 + diameter-1, y - diameter/2 + diameter-1};
     lv_draw_rect(layer, &d, &a);
 }
 
 void tools_circle(lv_layer_t *layer, int x, int y, int radius, int width, uint32_t color) {
+    int r = radius + (width + 1) / 2 + 1;
+    const lv_area_t *clip = &layer->_clip_area;
+    if (x + r < clip->x1 || x - r > clip->x2 || y + r < clip->y1 || y - r > clip->y2) return;
     lv_draw_arc_dsc_t d; lv_draw_arc_dsc_init(&d);
     d.center = (lv_point_t){x,y}; d.radius = radius + (width+1)/2;
     d.width = width; d.color = lv_color_hex(color); d.start_angle = 0; d.end_angle = 360;
@@ -52,6 +57,10 @@ void tools_circle(lv_layer_t *layer, int x, int y, int radius, int width, uint32
 }
 
 void tools_line(lv_layer_t *layer, int x1, int y1, int x2, int y2, int width, uint32_t color) {
+    const lv_area_t *clip = &layer->_clip_area;
+    int pad = width + 1;
+    if (LV_MAX(x1, x2) + pad < clip->x1 || LV_MIN(x1, x2) - pad > clip->x2 ||
+        LV_MAX(y1, y2) + pad < clip->y1 || LV_MIN(y1, y2) - pad > clip->y2) return;
     lv_draw_line_dsc_t d; lv_draw_line_dsc_init(&d);
     d.p1 = (lv_point_precise_t){x1,y1}; d.p2 = (lv_point_precise_t){x2,y2};
     d.width = width; d.color = lv_color_hex(color); d.round_start = d.round_end = true;

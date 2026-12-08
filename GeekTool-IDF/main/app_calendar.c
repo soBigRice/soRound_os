@@ -26,6 +26,35 @@ static int days_in_month(int year, int mon) {            // mon: 0-11
     return d[mon];
 }
 
+#define CAL_DIV_STEP 12
+#define CAL_DIV_R    2
+#define CAL_DIV_X0   (CAL_COL0 - 24)
+#define CAL_DIV_X1   (CAL_COL0 + CAL_COLW * 6 + 24)
+
+static void cal_divider_draw(lv_event_t *e) {
+    lv_obj_t *o = lv_event_get_target_obj(e);
+    lv_layer_t *layer = lv_event_get_layer(e);
+    lv_area_t coords;
+    lv_obj_get_coords(o, &coords);
+    const lv_area_t *clip = &layer->_clip_area;
+    if (coords.y2 < clip->y1 || coords.y1 > clip->y2) return;
+    int span = CAL_DIV_X1 - CAL_DIV_X0;
+    int n = span / CAL_DIV_STEP;
+    if (n < 1) n = 1;
+    lv_draw_rect_dsc_t dsc;
+    lv_draw_rect_dsc_init(&dsc);
+    dsc.base.obj = o;
+    dsc.radius = LV_RADIUS_CIRCLE;
+    dsc.bg_color = lv_color_hex(COL_TXT2);
+    dsc.bg_opa = LV_OPA_COVER;
+    for (int i = 0; i <= n; i++) {
+        int cx = coords.x1 + CAL_DIV_R + span * i / n;
+        lv_area_t a = {cx - CAL_DIV_R, coords.y1, cx + CAL_DIV_R - 1, coords.y1 + CAL_DIV_R * 2 - 1};
+        if (a.x2 < clip->x1 || a.x1 > clip->x2) continue;
+        lv_draw_rect(layer, &dsc, &a);
+    }
+}
+
 // 居中文字标签(在格心 cx,cy);手势冒泡到 app 屏,保证日期格上起手也能右滑返回
 static lv_obj_t *cal_label(lv_obj_t *p, int cx, int cy, const char *txt, uint32_t col) {
     lv_obj_t *l = lv_label_create(p);
@@ -63,8 +92,15 @@ static void calendar_enter(lv_obj_t *parent) {
     for (int c = 0; c < 7; c++)
         cal_label(parent, CAL_COL0 + CAL_COLW * c, hdr_y, WD[c], COL_TXT2);
 
-    // 表头下的点描分隔线(灰,与全局点描风一致)
-    glyph_line(parent, CAL_COL0 - 24, div_y, CAL_COL0 + CAL_COLW * 6 + 24, div_y, 12, 2, COL_TXT2);
+    // 表头下的点描分隔线(单控件自绘,避免 29 个独立点对象)
+    lv_obj_t *div = lv_obj_create(parent);
+    lv_obj_remove_style_all(div);
+    lv_obj_set_pos(div, CAL_DIV_X0 - CAL_DIV_R, div_y - CAL_DIV_R);
+    lv_obj_set_size(div, (CAL_DIV_X1 - CAL_DIV_X0) + CAL_DIV_R * 2, CAL_DIV_R * 2);
+    lv_obj_remove_flag(div, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_remove_flag(div, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_flag(div, LV_OBJ_FLAG_EVENT_BUBBLE);
+    lv_obj_add_event_cb(div, cal_divider_draw, LV_EVENT_DRAW_MAIN, NULL);
 
     // 日期格:今天先铺红色实心圆,再放白字;其余白字;非本月留空
     for (int d = 1; d <= dim; d++) {

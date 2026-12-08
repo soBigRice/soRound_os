@@ -23,7 +23,9 @@ static int access_media(uint16_t connection, uint16_t attr, struct ble_gatt_acce
         return os_mbuf_append(ctxt->om,status,sizeof status) ? BLE_ATT_ERR_INSUFFICIENT_RES : 0;
     }
     if (!arg && ctxt->op==BLE_GATT_ACCESS_OP_WRITE_CHR) {
-        uint8_t packet[REMOTE_MEDIA_PACKET_MAX]; uint16_t length=0;
+        // access_media 仅由单一 NimBLE host 线程串行调用；放静态区避免在 4KB NimBLE 栈上分配 592B。
+        static uint8_t packet[REMOTE_MEDIA_PACKET_MAX];
+        uint16_t length=0;
         if (ble_hs_mbuf_to_flat(ctxt->om,packet,sizeof packet,&length)!=0)
             return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
         return remote_media_receive(connection,packet,length) ? 0 : BLE_ATT_ERR_VALUE_NOT_ALLOWED;

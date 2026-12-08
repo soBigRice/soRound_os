@@ -35,17 +35,27 @@ static lv_obj_t *g_content, *g_target, *g_fault, *g_origin;
 static lv_point_precise_t s_vector[2];
 static lv_obj_t *g_vector;
 static float ox, oy;
+static int s_ball_x, s_ball_y;
 static bool s_flat;
 static uint32_t s_last_ms;
 static unsigned s_missed;
 
 static void target_draw(lv_event_t *e) {
+    static bool s_lut_ready;
+    static int8_t s_dot_dx[72], s_dot_dy[72];
+    if (!s_lut_ready) {
+        for (int i=0;i<72;++i) {
+            float angle=i*(6.2831853f/72);
+            s_dot_dx[i]=(int8_t)lroundf(cosf(angle)*DISH);
+            s_dot_dy[i]=(int8_t)lroundf(sinf(angle)*DISH);
+        }
+        s_lut_ready=true;
+    }
     lv_area_t a; lv_obj_get_coords(g_target,&a);
     int cx=a.x1+114, cy=a.y1+114;
     lv_layer_t *layer=lv_event_get_layer(e);
     for (int i=0;i<72;++i) {
-        float angle=i*(6.2831853f/72);
-        tools_dot(layer,cx+(int)roundf(cosf(angle)*DISH),cy+(int)roundf(sinf(angle)*DISH),
+        tools_dot(layer,cx+s_dot_dx[i],cy+s_dot_dy[i],
                   i%6==0 ? 5 : 3,i%6==0 ? TOOLS_GRAY : TOOLS_LINE);
     }
     tools_circle(layer,cx,cy,64,1,TOOLS_FAINT);
@@ -99,6 +109,8 @@ static void level_build(lv_obj_t *parent) {
     lv_obj_set_style_bg_color(hole,lv_color_hex(COL_BG),0);
     lv_obj_set_style_bg_opa(hole,LV_OPA_COVER,0);
     g_status=tools_label(g_content,tools_text("LEVEL","已水平"),&font_tools_20,233,341,TOOLS_WHITE,settings_lang()?1:2);
+    lv_obj_set_width(g_status,220);lv_obj_set_style_text_align(g_status,LV_TEXT_ALIGN_CENTER,0);
+    lv_obj_set_pos(g_status,233-110,341-font_tools_20.line_height/2);
     g_big=tools_label(g_content,"0",&font_tools_60,233,380,TOOLS_WHITE,0);
     g_unit=tools_label(g_content,"°",&font_tools_24,233,375,TOOLS_WHITE,0);
     angle_layout();
@@ -110,7 +122,7 @@ static void level_build(lv_obj_t *parent) {
     tools_label(g_content,"Y",&font_tools_19,264,427,TOOLS_GRAY,1);
     g_y=tools_label(g_content,"+0°",&font_tools_21,300,427,TOOLS_WHITE,0);
     g_fault=tools_fault(parent,false);
-    ox=oy=0;s_last_ms=lv_tick_get();s_missed=0;
+    ox=oy=0;s_ball_x=LCX-BALL_R;s_ball_y=LCY-BALL_R;s_last_ms=lv_tick_get();s_missed=0;
     // Don't present 0° until a real sample is available, even if init succeeds.
     ui_obj_set_hidden(g_content,true);
     ui_obj_set_hidden(g_ball,true);
@@ -125,7 +137,8 @@ static void level_sample(float tx,float ty,float az,float alpha) {
     float gx=tx*GAIN,gy=ty*GAIN,d=sqrtf(gx*gx+gy*gy);
     if (d>MAXR) {gx=gx*MAXR/d;gy=gy*MAXR/d;}
     ox+=(gx-ox)*alpha;oy+=(gy-oy)*alpha;
-    lv_obj_set_pos(g_ball,LCX+(int)ox-BALL_R,LCY+(int)oy-BALL_R);
+    int bx=LCX+(int)ox-BALL_R,by=LCY+(int)oy-BALL_R;
+    if (bx!=s_ball_x || by!=s_ball_y) {s_ball_x=bx;s_ball_y=by;lv_obj_set_pos(g_ball,bx,by);}
     lv_point_precise_t endpoint={LCX+(int)ox,LCY+(int)oy};
     if (endpoint.x!=s_vector[1].x || endpoint.y!=s_vector[1].y) {
         s_vector[1]=endpoint;lv_line_set_points(g_vector,s_vector,2);
@@ -133,21 +146,20 @@ static void level_sample(float tx,float ty,float az,float alpha) {
     float tilt=sqrtf(tx*tx+ty*ty);
     ui_bg_color(g_ball,tilt<.12f ? TOOLS_WHITE : COL_RED);
     float azc=fabsf(az)<.05f ? .05f : fabsf(az);
-    int total=(int)(asinf(tilt>1 ? 1 : tilt)*57.2958f+.5f);
+    int total=(int)lroundf(asinf(tilt>1 ? 1 : tilt)*57.2958f);
     bool flat=total==0;
     if (flat!=s_flat) {
         s_flat=flat;lv_obj_invalidate(g_target);
         ui_text(g_status,flat ? tools_text("LEVEL","已水平") : tools_text("TILTED","偏离水平"));
         lv_obj_set_style_text_color(g_status,lv_color_hex(flat ? TOOLS_WHITE : TOOLS_GRAY),0);
-        tools_label_center(g_status,233,341);
     }
     if (flat) {ui_obj_set_hidden(g_vector,true);ui_obj_set_hidden(g_origin,true);}
     else {ui_obj_set_hidden(g_vector,false);ui_obj_set_hidden(g_origin,false);}
     char number[8];snprintf(number,sizeof number,"%d",total);
     if (strcmp(lv_label_get_text(g_big),number)) {ui_text(g_big,number);angle_layout();}
-    char axis[16];snprintf(axis,sizeof axis,"%+d°",(int)(atan2f(tx,azc)*57.2958f));
+    char axis[16];snprintf(axis,sizeof axis,"%+d°",(int)lroundf(atan2f(tx,azc)*57.2958f));
     if (strcmp(lv_label_get_text(g_x),axis)) {ui_text(g_x,axis);tools_label_center(g_x,199,427);}
-    snprintf(axis,sizeof axis,"%+d°",(int)(atan2f(ty,azc)*57.2958f));
+    snprintf(axis,sizeof axis,"%+d°",(int)lroundf(atan2f(ty,azc)*57.2958f));
     if (strcmp(lv_label_get_text(g_y),axis)) {ui_text(g_y,axis);tools_label_center(g_y,300,427);}
 }
 

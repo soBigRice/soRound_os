@@ -3,6 +3,9 @@
 #include "display.h"
 #include "nvs.h"
 #include "ui_persistence.h"
+#ifdef ESP_PLATFORM
+#include "audio_out.h"
+#endif
 #include <string.h>
 
 #define NS "settings"
@@ -15,9 +18,12 @@ static uint8_t s_silent = 0;           // 默认不静音
 static uint8_t s_beta   = 0;           // 默认只收正式版 OTA(0=stable,1=beta 通道)
 static uint8_t s_lang   = 0;           // 界面语言:0=English(默认),1=中文
 static uint8_t s_dice   = 1;           // 骰子模式:0/1/2=1/2/3 颗骰子,3=硬币(默认 2 颗)
+static uint8_t s_committed[8];
+static bool    s_committed_valid;
 
 void settings_init(void) {
     nvs_handle_t h;
+    bool loaded = false;
     if (nvs_open(NS, NVS_READONLY, &h) == ESP_OK) {
         nvs_get_u8(h, "bright", &s_bright);
         nvs_get_u8(h, "vol", &s_vol);
@@ -28,9 +34,15 @@ void settings_init(void) {
         nvs_get_u8(h, "lang", &s_lang);
         nvs_get_u8(h, "dice", &s_dice);
         nvs_close(h);
+        loaded = true;
     }
     if (s_bright < SETTINGS_BRIGHT_MIN) s_bright = SETTINGS_BRIGHT_MIN;   // 夹住开机亮度,防黑屏
     if (s_idle > IDLE_OFF) s_idle = IDLE_AOD;
+    if (loaded) {
+        uint8_t cur[8] = { s_bright, s_vol, s_face, s_idle, s_silent, s_beta, s_lang, s_dice };
+        memcpy(s_committed, cur, sizeof s_committed);
+        s_committed_valid = true;
+    }
     display_set_brightness(s_bright);
 }
 
@@ -51,7 +63,14 @@ uint8_t settings_idle_mode(void) { return s_idle; }
 void settings_set_idle_mode(uint8_t v) { s_idle = (v > IDLE_OFF) ? IDLE_AOD : v; }
 
 uint8_t settings_silent(void) { return s_silent; }
-void settings_set_silent(uint8_t v) { s_silent = v ? 1 : 0; }
+void settings_set_silent(uint8_t v) {
+    uint8_t next = v ? 1 : 0;
+    if (s_silent == next) return;
+    s_silent = next;
+#ifdef ESP_PLATFORM
+    audio_out_on_silent_changed();
+#endif
+}
 
 uint8_t settings_beta(void) { return s_beta; }
 void settings_set_beta(uint8_t v) { s_beta = v ? 1 : 0; }
@@ -64,18 +83,17 @@ void settings_set_dice(uint8_t v) { s_dice = v > 3 ? 1 : v; }
 
 static bool write_settings(const void *snapshot) {
     static const char *const keys[]={"bright","vol","face","idle","silent","beta","lang","dice"};
-    static uint8_t committed[8];static bool valid;
-    const uint8_t *values=snapshot;bool changed=!valid || memcmp(committed,values,sizeof committed)!=0;
+    const uint8_t *values=snapshot;bool changed=!s_committed_valid || memcmp(s_committed,values,sizeof s_committed)!=0;
     if(!changed)return true;
     nvs_handle_t h;
     esp_err_t err=nvs_open(NS,NVS_READWRITE,&h);
     if(err==ESP_OK){
-        for(unsigned i=0;i<sizeof committed && err==ESP_OK;i++)
-            if(!valid || committed[i]!=values[i])err=nvs_set_u8(h,keys[i],values[i]);
+        for(unsigned i=0;i<sizeof s_committed && err==ESP_OK;i++)
+            if(!s_committed_valid || s_committed[i]!=values[i])err=nvs_set_u8(h,keys[i],values[i]);
         if(err==ESP_OK)err=nvs_commit(h);
         nvs_close(h);
     }
-    if(err==ESP_OK){memcpy(committed,values,sizeof committed);valid=true;}
+    if(err==ESP_OK){memcpy(s_committed,values,sizeof s_committed);s_committed_valid=true;}
     return err==ESP_OK;
 }
 void settings_save(void) {

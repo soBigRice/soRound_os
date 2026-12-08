@@ -6,6 +6,7 @@
 typedef struct mimi_render mimi_render_t;
 size_t mimi_render_bytes(void);
 mimi_render_t *mimi_render_init(void *memory);
+void mimi_render_deinit(mimi_render_t *renderer);
 const uint16_t *mimi_render_pixels(const mimi_render_t *renderer);
 bool mimi_render_attach(mimi_render_t *renderer,const void *image_source);
 // UI线程只引用已经完成的不可变slot，发布与回收由pipeline负责。

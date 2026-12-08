@@ -6,12 +6,33 @@
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#ifdef ESP_PLATFORM
+#include "freertos/semphr.h"
+#include "esp_heap_caps.h"
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #define BATCH_BUDGET_US (24LL*1000*1000)
 static portMUX_TYPE mux=portMUX_INITIALIZER_UNLOCKED;
+#ifdef ESP_PLATFORM
+static StaticSemaphore_t s_batch_buf;
+static SemaphoreHandle_t s_batch_mux;
+static inline void batch_lock(void) {
+    if(!s_batch_mux) {
+        SemaphoreHandle_t m=xSemaphoreCreateMutexStatic(&s_batch_buf);
+        portENTER_CRITICAL(&mux);
+        if(!s_batch_mux)s_batch_mux=m;
+        portEXIT_CRITICAL(&mux);
+    }
+    xSemaphoreTake(s_batch_mux,portMAX_DELAY);
+}
+static inline void batch_unlock(void){xSemaphoreGive(s_batch_mux);}
+#else
+static inline void batch_lock(void){portENTER_CRITICAL(&mux);}
+static inline void batch_unlock(void){portEXIT_CRITICAL(&mux);}
+#endif
 static uint32_t generation,request;
 static bool alive;
 static stock_batch_t batch;
@@ -23,25 +44,35 @@ static bool active(void *arg) {
     return current;
 }
 static void publish(uint32_t ticket,unsigned index,stock_fetch_state_t state,const stock_quote_t *quote) {
+    batch_lock();
     portENTER_CRITICAL(&mux);
-    if(ticket==generation) {
+    bool current=ticket==generation;
+    portEXIT_CRITICAL(&mux);
+    if(current) {
         if(quote)batch.quotes[index]=*quote;
         batch.states[index]=state;
         ++batch.revision;
     }
-    portEXIT_CRITICAL(&mux);
+    batch_unlock();
 }
 static void fetch(void *arg) {
     (void)arg;
     stock_list_t list;
+    batch_lock();
     portENTER_CRITICAL(&mux);
     uint32_t ticket=request;
-    list=batch.list;
     portEXIT_CRITICAL(&mux);
+    list=batch.list;
+    batch_unlock();
     int64_t deadline=esp_timer_get_time()+BATCH_BUDGET_US;
     // 复用PSRAM优先的正文缓冲，单worker避免并发TLS挤占内部堆。
     // Reuse one PSRAM-preferred response buffer; a single worker bounds TLS heap pressure.
+#ifdef ESP_PLATFORM
+    char *body=heap_caps_malloc(STOCK_HTTP_BYTES,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
+    if(!body)body=malloc(STOCK_HTTP_BYTES);
+#else
     char *body=malloc(STOCK_HTTP_BYTES);
+#endif
     for(unsigned i=0;i<list.count;++i) {
         if(!active(&ticket))break;
         int64_t left=(deadline-esp_timer_get_time())/1000;
@@ -63,11 +94,16 @@ static void fetch(void *arg) {
         publish(ticket,i,state,valid?&quote:NULL);
     }
     free(body);
+    batch_lock();
     portENTER_CRITICAL(&mux);
-    if(ticket==generation) {
+    bool current=ticket==generation;
+    portEXIT_CRITICAL(&mux);
+    if(current) {
         batch.complete=true;
         ++batch.revision;
     }
+    batch_unlock();
+    portENTER_CRITICAL(&mux);
     alive=false;
     portEXIT_CRITICAL(&mux);
     // 数量可用于诊断，不输出自选代码或正文。/ Log counts without watchlist symbols or bodies.
@@ -82,18 +118,25 @@ stock_fetch_state_t stocks_fetch_begin(const stock_list_t *list,uint32_t *token)
         for(unsigned j=0;j<i;++j)if(!strcmp(normalized.symbols[i],normalized.symbols[j]))return STOCK_FAILED;
     }
     if(!wifi_service_ready())return STOCK_OFFLINE;
+    batch_lock();
     portENTER_CRITICAL(&mux);
     if(alive) {
         portEXIT_CRITICAL(&mux);
+        batch_unlock();
         return STOCK_BUSY;
     }
     *token=++generation;
     request=generation;
-    batch=(stock_batch_t){.list=normalized,.revision=1};
-    for(unsigned i=0;i<list->count;++i)batch.states[i]=STOCK_LOADING;
     alive=true;
     portEXIT_CRITICAL(&mux);
+    batch=(stock_batch_t){.list=normalized,.revision=1};
+    for(unsigned i=0;i<list->count;++i)batch.states[i]=STOCK_LOADING;
+    batch_unlock();
+#ifdef ESP_PLATFORM
+    if(xTaskCreatePinnedToCore(fetch,"stocks",8192,NULL,2,NULL,0)!=pdPASS) {
+#else
     if(xTaskCreate(fetch,"stocks",8192,NULL,5,NULL)!=pdPASS) {
+#endif
         portENTER_CRITICAL(&mux);
         alive=false;
         portEXIT_CRITICAL(&mux);
@@ -103,10 +146,12 @@ stock_fetch_state_t stocks_fetch_begin(const stock_list_t *list,uint32_t *token)
 }
 bool stocks_fetch_poll(uint32_t token,stock_batch_t *out) {
     if(!out)return false;
+    batch_lock();
     portENTER_CRITICAL(&mux);
     bool current=token==generation;
-    if(current)*out=batch;
     portEXIT_CRITICAL(&mux);
+    if(current)*out=batch;
+    batch_unlock();
     return current;
 }
 void stocks_fetch_cancel(void) {

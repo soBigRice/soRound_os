@@ -55,7 +55,7 @@ static const uint8_t REPORT_MAP[] = {
     0x75, 0x10, 0x95, 0x01, 0x81, 0x00, 0xC0,
 };
 
-static bool     s_active, s_stopping, s_synced;
+static bool     s_running, s_active, s_stopping, s_synced;
 static uint8_t  s_addr_type;
 static uint16_t s_conn = BLE_HS_CONN_HANDLE_NONE;
 static uint16_t s_report_handles[HID_REPORT_COUNT];
@@ -149,9 +149,12 @@ static int hid_access(uint16_t conn, uint16_t attr, struct ble_gatt_access_ctxt 
                 static const uint8_t pnp[7] = { 0x02, 0x3A, 0x30, 0x01, 0x00, 0x00, 0x01 };
                 return os_mbuf_append(ctxt->om, pnp, sizeof pnp) ? BLE_ATT_ERR_INSUFFICIENT_RES : 0;
             }
-            case 6: {   // 电池电量
+            case 6: {   // 电池电量(优先读缓存，避免 NimBLE 任务阻塞 I2C)
                 int soc = 100; pwr_state_t st;
-                power_read(&soc, &st);
+#ifdef ESP_PLATFORM
+                if (!power_cached(&soc, &st))
+#endif
+                    power_read(&soc, &st);
                 uint8_t lvl = (uint8_t)(soc < 0 ? 0 : soc > 100 ? 100 : soc);
                 return os_mbuf_append(ctxt->om, &lvl, 1) ? BLE_ATT_ERR_INSUFFICIENT_RES : 0;
             }
@@ -242,15 +245,22 @@ static int gap_event(struct ble_gap_event *ev, void *arg) {
     case BLE_GAP_EVENT_CONNECT:
         if (ev->connect.status == 0) {
             portENTER_CRITICAL(&s_mux);
-            reset_input_locked();
-            s_conn = ev->connect.conn_handle;
-            s_encrypted = false;
+            bool reject = !s_active || s_stopping;
+            if (!reject) {
+                reset_input_locked();
+                s_conn = ev->connect.conn_handle;
+                s_encrypted = false;
+            }
             portEXIT_CRITICAL(&s_mux);
-            ble_media_hid_link(s_conn,false);
+            if (reject) {
+                ble_gap_terminate(ev->connect.conn_handle, BLE_ERR_REM_USER_CONN_TERM);
+                return 0;
+            }
+            ble_media_hid_link(ev->connect.conn_handle, false);
             // HID 要低延迟连接间隔(7.5-15ms);多数主机会接受
             struct ble_gap_upd_params up = { .itvl_min = 6, .itvl_max = 12, .latency = 0,
                                              .supervision_timeout = 200 };
-            ble_gap_update_params(s_conn, &up);
+            ble_gap_update_params(ev->connect.conn_handle, &up);
             ESP_LOGI(TAG, "connected");
         } else {
             start_advertising();
@@ -264,17 +274,21 @@ static int gap_event(struct ble_gap_event *ev, void *arg) {
             s_encrypted = false;
             reset_input_locked();
         }
+        uint16_t cur_conn = s_conn;
+        bool cur_enc = s_encrypted;
         portEXIT_CRITICAL(&s_mux);
-        ble_media_hid_link(s_conn,s_encrypted);
+        ble_media_hid_link(cur_conn, cur_enc);
         start_advertising();
         return 0;
     case BLE_GAP_EVENT_ENC_CHANGE:
         portENTER_CRITICAL(&s_mux);
         if (ev->enc_change.conn_handle == s_conn) s_encrypted = (ev->enc_change.status == 0);
         if (!s_encrypted) cancel_taps_locked();
+        uint16_t enc_conn = s_conn;
+        bool enc_state = s_encrypted;
         portEXIT_CRITICAL(&s_mux);
-        ble_media_hid_link(s_conn,s_encrypted);
-        ESP_LOGI(TAG, "encrypted=%d", s_encrypted);
+        ble_media_hid_link(enc_conn, enc_state);
+        ESP_LOGI(TAG, "encrypted=%d", enc_state);
         return 0;
     case BLE_GAP_EVENT_SUBSCRIBE:
         portENTER_CRITICAL(&s_mux);
@@ -303,7 +317,11 @@ static int gap_event(struct ble_gap_event *ev, void *arg) {
 
 /* ---- 广播:flags + 外观(鼠标)+ HID 服务 UUID;名字放扫描响应 ---- */
 static void start_advertising(void) {
-    if (!s_active || s_stopping || !s_synced || s_conn != BLE_HS_CONN_HANDLE_NONE) return;
+    portENTER_CRITICAL(&s_mux);
+    bool can_adv = s_active && !s_stopping && s_synced && s_conn == BLE_HS_CONN_HANDLE_NONE;
+    uint8_t addr_type = s_addr_type;
+    portEXIT_CRITICAL(&s_mux);
+    if (!can_adv) return;
 
     struct ble_hs_adv_fields fields = { 0 };
     fields.flags = BLE_HS_ADV_F_DISC_GEN | BLE_HS_ADV_F_BREDR_UNSUP;
@@ -323,13 +341,15 @@ static void start_advertising(void) {
     struct ble_gap_adv_params adv = { 0 };
     adv.conn_mode = BLE_GAP_CONN_MODE_UND;
     adv.disc_mode = BLE_GAP_DISC_MODE_GEN;
-    int rc = ble_gap_adv_start(s_addr_type, NULL, BLE_HS_FOREVER, &adv, gap_event, NULL);
+    int rc = ble_gap_adv_start(addr_type, NULL, BLE_HS_FOREVER, &adv, gap_event, NULL);
     if (rc != 0 && rc != BLE_HS_EALREADY) ESP_LOGE(TAG, "adv_start rc=%d", rc);
 }
 
 static void hid_sync(uint8_t addr_type) {
+    portENTER_CRITICAL(&s_mux);
     s_addr_type = addr_type;
     s_synced = true;
+    portEXIT_CRITICAL(&s_mux);
     start_advertising();
 }
 
@@ -339,29 +359,41 @@ bool ble_hid_start(void) {
     s_stopping = false;
     s_active = true;
     portEXIT_CRITICAL(&s_mux);
+    if (!ble_core_start(hid_sync)) {
+        portENTER_CRITICAL(&s_mux);
+        s_active = false;
+        portEXIT_CRITICAL(&s_mux);
+        return false;
+    }
+    portENTER_CRITICAL(&s_mux);
+    s_running = true;
+    portEXIT_CRITICAL(&s_mux);
     ble_svc_gap_device_name_set(DEVICE_NAME);
-    if (!ble_core_start(hid_sync)) { s_active = false; return false; }
     ESP_LOGI(TAG, "advertising as %s (mouse / slides / media)", DEVICE_NAME);
     return true;
 }
 
 void ble_hid_stop(void) {
     portENTER_CRITICAL(&s_mux);
+    bool running = s_running;
     s_active = false;
-    s_stopping = true;
+    s_stopping = running;
     uint16_t conn = s_conn;
     s_conn = BLE_HS_CONN_HANDLE_NONE;
     s_encrypted = false;
     reset_input_locked();
     portEXIT_CRITICAL(&s_mux);
     ble_media_hid_link(BLE_HS_CONN_HANDLE_NONE,false);
+    if (!running) return;
     int rc = ble_gap_adv_stop();
     if (rc != 0 && rc != BLE_HS_EALREADY) ESP_LOGW(TAG, "adv_stop rc=%d", rc);
     if (conn != BLE_HS_CONN_HANDLE_NONE) {
         rc = ble_gap_terminate(conn, BLE_ERR_REM_USER_CONN_TERM);
         if (rc != 0 && rc != BLE_HS_ENOTCONN) ESP_LOGW(TAG, "terminate rc=%d", rc);
     }
+    portENTER_CRITICAL(&s_mux);
     s_stopping = false;
+    portEXIT_CRITICAL(&s_mux);
     ESP_LOGI(TAG, "paused");
 }
 

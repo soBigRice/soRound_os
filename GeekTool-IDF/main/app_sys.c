@@ -53,16 +53,25 @@ static void size_text(char *out,size_t length,size_t bytes) {
     if(bytes<1024*1024)snprintf(out,length,"%.0f KiB",bytes/1024.0);
     else snprintf(out,length,"%.2f MiB",bytes/(1024.0*1024));
 }
+static lv_point_t s_ring_pts[48];
+static bool s_ring_pts_ready;
 static void memory_draw(lv_layer_t *layer) {
+    if(!s_ring_pts_ready) {
+        for(int i=0;i<48;++i) {
+            float angle=(135+i*270.0f/47)*(3.14159265f/180);
+            s_ring_pts[i].x=233+(int)lroundf(cosf(angle)*91);
+            s_ring_pts[i].y=218+(int)lroundf(sinf(angle)*91);
+        }
+        s_ring_pts_ready=true;
+    }
     sys_memory_t total={.total=s_memory[0].total+s_memory[1].total,
                         .free=s_memory[0].free+s_memory[1].free};
     bool valid=available(&s_memory[0]) && ((!s_memory[1].total && !s_memory[1].free) || available(&s_memory[1]));
     unsigned used=percent(&total);
     line_text(layer,tools_text("MEMORY USAGE","内存使用"),105);
     for(int i=0;i<48;++i) {
-        float angle=(135+i*270.0f/47)*(3.14159265f/180);
         bool lit=valid && (unsigned)i*100<used*48;
-        tools_dot(layer,233+(int)lroundf(cosf(angle)*91),218+(int)lroundf(sinf(angle)*91),
+        tools_dot(layer,s_ring_pts[i].x,s_ring_pts[i].y,
                   i%4?4:6,lit?(used>=90?COL_RED:TOOLS_WHITE):TOOLS_LINE);
     }
     char buf[80],a[24],b[24];
@@ -126,16 +135,22 @@ static void sys_tick(void) {
     uint64_t now=(uint64_t)esp_timer_get_time();
     if(s_last_us && now-s_last_us<1000000)return;
     s_last_us=now;
-    sys_memory_t next[2]={0};
-    for(int i=0;i<2;++i) {
-        uint32_t caps=MALLOC_CAP_8BIT|(i?MALLOC_CAP_SPIRAM:MALLOC_CAP_INTERNAL);
-        multi_heap_info_t info;heap_caps_get_info(&info,caps);
-        next[i]=(sys_memory_t){heap_caps_get_total_size(caps),info.total_free_bytes,
-                              info.largest_free_block,info.minimum_free_bytes};
-    }
     uint64_t uptime=now/1000000;unsigned tasks=(unsigned)uxTaskGetNumberOfTasks();
-    bool changed=s_page==2?(uptime!=s_uptime || tasks!=s_tasks):memcmp(next,s_memory,sizeof next)!=0;
-    memcpy(s_memory,next,sizeof next);s_uptime=uptime;s_tasks=tasks;
+    bool changed;
+    if(s_page==2) {
+        changed=(uptime!=s_uptime || tasks!=s_tasks);
+    } else {
+        sys_memory_t next[2]={0};
+        for(int i=0;i<2;++i) {
+            uint32_t caps=MALLOC_CAP_8BIT|(i?MALLOC_CAP_SPIRAM:MALLOC_CAP_INTERNAL);
+            multi_heap_info_t info;heap_caps_get_info(&info,caps);
+            next[i]=(sys_memory_t){heap_caps_get_total_size(caps),info.total_free_bytes,
+                                  info.largest_free_block,info.minimum_free_bytes};
+        }
+        changed=memcmp(next,s_memory,sizeof next)!=0;
+        memcpy(s_memory,next,sizeof next);
+    }
+    s_uptime=uptime;s_tasks=tasks;
     if(changed)lv_obj_invalidate(s_body);
 }
 static void select_page(unsigned page) {

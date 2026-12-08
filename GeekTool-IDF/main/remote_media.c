@@ -3,6 +3,9 @@
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
+#ifdef ESP_PLATFORM
+#include "esp_rom_crc.h"
+#endif
 #include <string.h>
 
 #define NO_CONNECTION UINT16_MAX
@@ -32,11 +35,22 @@ static void write32(uint8_t *p, uint32_t n) {
     for (unsigned i=0; i<4; ++i) p[i]=(uint8_t)(n>>(8*i));
 }
 static uint32_t crc_update(uint32_t crc, const uint8_t *p, size_t n) {
-    while (n--) {
-        crc ^= *p++;
-        for (unsigned bit=0; bit<8; ++bit) crc=(crc>>1)^((0u-(crc&1u))&0xedb88320u);
+#ifdef ESP_PLATFORM
+    return ~esp_rom_crc32_le(~crc, p, (uint32_t)n);
+#else
+    static uint32_t table[256];
+    static bool init;
+    if (!init) {
+        for (uint32_t i=0; i<256; ++i) {
+            uint32_t c=i;
+            for (unsigned b=0; b<8; ++b) c=(c>>1)^((0u-(c&1u))&0xedb88320u);
+            table[i]=c;
+        }
+        init=true;
     }
+    while (n--) crc=table[(crc^*p++)&0xffu]^(crc>>8);
     return crc;
+#endif
 }
 static void cancel_transfer_locked(transfer_t *t) {
     heap_caps_free(t->bytes); memset(t,0,sizeof *t);
@@ -161,10 +175,22 @@ bool remote_media_receive(uint16_t connection, const uint8_t *packet, size_t len
         size_t need=offset==LAYER_ARTWORK ? REMOTE_MEDIA_ARTWORK_BYTES :
                     offset==LAYER_OVERLAY ? REMOTE_MEDIA_OVERLAY_BYTES : 0;
         if (n!=4 || !need || value!=need) break;
-        transfer_t *t=&s_transfers[offset-1]; cancel_transfer_locked(t);
-        t->bytes=heap_caps_malloc(need,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
-        if (!t->bytes) break;
-        t->size=value; t->expected_crc=read32(data); t->crc=UINT32_MAX;
+        transfer_t *t=&s_transfers[offset-1];
+        uint8_t *old_bytes=t->bytes; memset(t,0,sizeof *t);
+        uint32_t expected_crc=read32(data);
+        // PSRAM 大块分配与释放放到锁外，避免阻塞 UI 读取快照。/ Allocate/free PSRAM outside s_lock.
+        xSemaphoreGive(s_lock);
+        heap_caps_free(old_bytes);
+        uint8_t *buf=heap_caps_malloc(need,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
+        xSemaphoreTake(s_lock, portMAX_DELAY);
+        now=esp_timer_get_time(); expire_locked(now);
+        if (!buf) break;
+        if (!allowed_locked(connection) || !s_state.connected || generation!=s_state.generation || t->bytes) {
+            xSemaphoreGive(s_lock);
+            heap_caps_free(buf);
+            return false;
+        }
+        t->bytes=buf; t->size=value; t->expected_crc=expected_crc; t->crc=UINT32_MAX;
         t->started_us=t->chunk_us=now; ok=true; break;
     }
     case OP_DATA: {

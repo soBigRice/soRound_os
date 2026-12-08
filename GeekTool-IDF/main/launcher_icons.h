@@ -17,3 +17,4 @@ typedef enum {
 
 lv_obj_t *launcher_icon_create(lv_obj_t *parent, launcher_icon_t kind);
 void launcher_icon_set(lv_obj_t *icon, launcher_icon_t kind);
+bool launcher_icon_needs_layer(launcher_icon_t kind);

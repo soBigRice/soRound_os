@@ -8,6 +8,9 @@
 #include "esp_random.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#ifdef ESP_PLATFORM
+#include "esp_heap_caps.h"
+#endif
 #include <stdlib.h>
 #include <stdio.h>
 
@@ -33,7 +36,12 @@ static void fetch_task(void *arg) {
              (unsigned long)esp_random(),(unsigned long)esp_random());
     esp_http_client_config_t cfg={.url=url,.crt_bundle_attach=esp_crt_bundle_attach,
         .timeout_ms=6000,.buffer_size=1024,.buffer_size_tx=512,.disable_auto_redirect=true};
+#ifdef ESP_PLATFORM
+    char *body=heap_caps_malloc(ANSWER_HTTP_BYTES,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
+    if(!body)body=malloc(ANSWER_HTTP_BYTES);
+#else
     char *body=malloc(ANSWER_HTTP_BYTES);
+#endif
     answer_response_t result={0};bool valid=false;
     network_http_result_t fetched={.stage=NET_HTTP_INIT};
     if(body)fetched=network_http_get("answers",&cfg,body,ANSWER_HTTP_BYTES,8000,request_active,&generation);
@@ -60,7 +68,11 @@ answer_fetch_state_t answers_fetch_begin(uint32_t *token) {
     if(s_alive){portEXIT_CRITICAL(&s_lock);return ANSWER_FETCH_BUSY;}
     ++s_generation;s_request=s_generation;*token=s_request;
     s_state=ANSWER_FETCH_LOADING;s_alive=true;portEXIT_CRITICAL(&s_lock);
+#ifdef ESP_PLATFORM
+    if(xTaskCreatePinnedToCore(fetch_task,"answers",8192,NULL,2,NULL,0)!=pdPASS) {
+#else
     if(xTaskCreate(fetch_task,"answers",8192,NULL,5,NULL)!=pdPASS) {
+#endif
         portENTER_CRITICAL(&s_lock);s_alive=false;s_state=ANSWER_FETCH_FAILED;portEXIT_CRITICAL(&s_lock);
         return ANSWER_FETCH_FAILED;
     }

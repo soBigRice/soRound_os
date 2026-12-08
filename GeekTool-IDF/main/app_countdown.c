@@ -26,32 +26,55 @@ static cd_state_t s_state;
 static int64_t    s_end_us;       // RUN:结束时刻
 static int64_t    s_remain_us;    // PAUSE:剩余
 static int        s_total_s = 300; // 选定总秒(默认 5:00,可 ± 自定义)
-static int        s_last_shown = -1, s_last_remn = -1;
-static bool       s_blink_on;
+static int        s_last_shown = -1, s_last_remn = -1, s_ring_remain = -1;
+static bool       s_blink_on, s_audio_held, s_ring_lut_ready;
+static int16_t    s_ring_xy[RING_N][2];
 static int64_t    s_done_us, s_next_alarm_us; // 闪烁/重复闹铃均按真实时间推进
 
-static lv_obj_t *g_ringbox, *g_ring[RING_N], *g_center, *g_centerbtn, *g_hint, *g_reset, *g_idle;
+static lv_obj_t *g_ringbox, *g_center, *g_centerbtn, *g_hint, *g_reset, *g_idle;
 
 static const int PRESETS[] = { 1, 3, 5, 10, 25 };
 #define NPRE (int)(sizeof(PRESETS) / sizeof(PRESETS[0]))
 
-static lv_obj_t *mkdot(lv_obj_t *p, int x, int y, int r, uint32_t color, lv_opa_t opa) {
-    lv_obj_t *d = lv_obj_create(p);
-    lv_obj_remove_style_all(d);
-    lv_obj_set_size(d, r * 2, r * 2);
-    lv_obj_set_pos(d, x - r, y - r);
-    lv_obj_set_style_radius(d, LV_RADIUS_CIRCLE, 0);
-    lv_obj_set_style_bg_color(d, lv_color_hex(color), 0);
-    lv_obj_set_style_bg_opa(d, opa, 0);
-    lv_obj_remove_flag(d, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_add_flag(d, LV_OBJ_FLAG_EVENT_BUBBLE);
-    return d;
+static void ring_lut_init(void) {
+    if (s_ring_lut_ready) return;
+    for (int i = 0; i < RING_N; i++) {
+        float a = i / (float)RING_N * 6.2832f - 1.5708f;
+        s_ring_xy[i][0] = (int16_t)(CX + (int)(cosf(a) * RING_R));
+        s_ring_xy[i][1] = (int16_t)(CY + (int)(sinf(a) * RING_R));
+    }
+    s_ring_lut_ready = true;
+}
+
+static void ring_draw_cb(lv_event_t *e) {
+    lv_obj_t *o = lv_event_get_target_obj(e);
+    lv_layer_t *layer = lv_event_get_layer(e);
+    lv_area_t coords;
+    lv_obj_get_coords(o, &coords);
+    const lv_area_t *clip = &layer->_clip_area;
+    int remain = s_ring_remain < 0 ? RING_N : s_ring_remain;
+    int elapsed = RING_N - remain;
+    lv_draw_rect_dsc_t dsc;
+    lv_draw_rect_dsc_init(&dsc);
+    dsc.base.obj = o;
+    dsc.radius = LV_RADIUS_CIRCLE;
+    for (int i = 0; i < RING_N; i++) {
+        int x = coords.x1 + s_ring_xy[i][0];
+        int y = coords.y1 + s_ring_xy[i][1];
+        lv_area_t a = {x - RING_DR, y - RING_DR, x + RING_DR - 1, y + RING_DR - 1};
+        if (a.x2 < clip->x1 || a.x1 > clip->x2 || a.y2 < clip->y1 || a.y1 > clip->y2) continue;
+        dsc.bg_color = lv_color_hex(i == elapsed ? COL_RED : COL_TXT);
+        dsc.bg_opa = i < elapsed ? LV_OPA_20 : LV_OPA_COVER;
+        lv_draw_rect(layer, &dsc, &a);
+    }
+}
+
+static void release_audio(void) {
+    if (s_audio_held) { audio_out_deinit(); s_audio_held = false; }
 }
 
 static void vis(lv_obj_t *o, bool on) {
-    if (!o) return;
-    if (on) lv_obj_remove_flag(o, LV_OBJ_FLAG_HIDDEN);
-    else    lv_obj_add_flag(o, LV_OBJ_FLAG_HIDDEN);
+    ui_obj_set_hidden(o, !on);
 }
 
 static void draw_mmss(int secs) {
@@ -63,15 +86,28 @@ static void draw_mmss(int secs) {
 }
 
 static void draw_ring(int remainN) {
-    int elapsed = RING_N - remainN;
+    if (remainN == s_ring_remain) return;
+    int old = s_ring_remain;
+    s_ring_remain = remainN;
+    if (!g_ringbox || lv_obj_has_flag(g_ringbox, LV_OBJ_FLAG_HIDDEN)) return;
+    if (old < 0) { lv_obj_invalidate(g_ringbox); return; }
+    int old_el = RING_N - old, new_el = RING_N - remainN;
+    lv_area_t coords;
+    lv_obj_get_coords(g_ringbox, &coords);
     for (int i = 0; i < RING_N; i++) {
-        ui_bg_color(g_ring[i], i == elapsed ? COL_RED : COL_TXT);
-        ui_bg_opa(g_ring[i], i < elapsed ? LV_OPA_20 : LV_OPA_COVER);
+        bool old_red = (i == old_el), new_red = (i == new_el);
+        bool old_dim = (i < old_el), new_dim = (i < new_el);
+        if (old_red == new_red && old_dim == new_dim) continue;
+        int x = coords.x1 + s_ring_xy[i][0];
+        int y = coords.y1 + s_ring_xy[i][1];
+        lv_area_t a = {x - RING_DR, y - RING_DR, x + RING_DR - 1, y + RING_DR - 1};
+        lv_obj_invalidate_area(g_ringbox, &a);
     }
 }
 
 static void show_state(cd_state_t st) {
     s_state = st;
+    if (st != ST_DONE) release_audio();
     if (!launcher_app_visible()) return;
     bool idle = (st == ST_IDLE);
     vis(g_idle, idle);                 // 设定面板(±/预设/提示)仅 IDLE
@@ -84,8 +120,8 @@ static void show_state(cd_state_t st) {
         draw_mmss(s_total_s);          // 显示当前选择
     } else {
         const char *h = tr((st == ST_RUN) ? S_CD_PAUSE : (st == ST_PAUSE) ? S_CD_RESUME : S_CD_DONE);
-        lv_label_set_text(g_hint, h);
-        lv_obj_set_style_text_color(g_hint, lv_color_hex(st == ST_DONE ? COL_RED : COL_TXT2), 0);
+        ui_text(g_hint, h);
+        ui_text_color(g_hint, st == ST_DONE ? COL_RED : COL_TXT2);
     }
 }
 
@@ -115,9 +151,9 @@ static void cd_toggle(void) {              // PWR 键 / 点计时区共用:IDLE=
         show_state(ST_IDLE);
     }
 }
-static void center_cb(lv_event_t *e) { cd_toggle(); }
+static void center_cb(lv_event_t *e) { (void)e; cd_toggle(); }
 
-static void reset_cb(lv_event_t *e) { show_state(ST_IDLE); }
+static void reset_cb(lv_event_t *e) { (void)e; show_state(ST_IDLE); }
 
 static void clamp_total(void) {
     if (s_total_s < 5) s_total_s = 5;                         // 最少 5 秒
@@ -145,17 +181,15 @@ static lv_obj_t *mk_button(lv_obj_t *par, const char *txt, int w, int h, uint32_
 
 static void countdown_build(lv_obj_t *parent) {
     // 扬声器由正常入口持有，演示只复用绘制。/ Normal entry owns audio; demo only builds widgets.
-    // 递减点环
+    // 递减点环(单控件自绘,省去 60 个子对象与树遍历)
+    ring_lut_init();
+    s_ring_remain = -1;
     g_ringbox = lv_obj_create(parent);
     lv_obj_remove_style_all(g_ringbox);
     lv_obj_set_size(g_ringbox, lv_pct(100), lv_pct(100));
     lv_obj_remove_flag(g_ringbox, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_add_flag(g_ringbox, LV_OBJ_FLAG_EVENT_BUBBLE);
-    for (int i = 0; i < RING_N; i++) {
-        float a = i / (float)RING_N * 6.2832f - 1.5708f;
-        g_ring[i] = mkdot(g_ringbox, CX + (int)(cosf(a) * RING_R), CY + (int)(sinf(a) * RING_R),
-                          RING_DR, COL_TXT, LV_OPA_COVER);
-    }
+    lv_obj_add_event_cb(g_ringbox, ring_draw_cb, LV_EVENT_DRAW_MAIN, NULL);
 
     // 中心 MM:SS 容器
     g_center = glyph_digits_create(parent, CP, CDR);
@@ -218,7 +252,7 @@ static void countdown_build(lv_obj_t *parent) {
     show_state(ST_IDLE);
 }
 
-static void countdown_enter(lv_obj_t *parent){audio_out_init();countdown_build(parent);}
+static void countdown_enter(lv_obj_t *parent){s_audio_held=false;countdown_build(parent);}
 
 static void countdown_tick(void) {
     if (!g_center) return;
@@ -231,6 +265,8 @@ static void countdown_tick(void) {
             s_blink_on = true; s_done_us = now; s_next_alarm_us = now + 3000000;
             show_state(ST_DONE);
             if (visible) { draw_ring(0); s_last_shown = 0; draw_mmss(0); }
+            // 到期才初始化扬声器,运行期间不常驻开启音频供电。
+            if (!s_audio_held) { audio_out_init(); s_audio_held = true; }
             audio_out_alarm();                                   // 时间到 → 闹铃(静音模式不响)
             return;
         }
@@ -244,15 +280,16 @@ static void countdown_tick(void) {
         if (blink != s_blink_on) { s_blink_on = blink; if (visible) draw_mmss(0); }
         if (now >= s_next_alarm_us) {
             s_next_alarm_us += ((now - s_next_alarm_us) / 3000000 + 1) * 3000000;
+            if (!s_audio_held) { audio_out_init(); s_audio_held = true; }
             audio_out_alarm(); // 忙帧跳过积压,保持每 3 秒提醒且不集中补响
         }
     }
 }
 
 static void countdown_exit(void) {
-    audio_out_deinit();
+    release_audio();
     g_ringbox = g_center = g_centerbtn = g_hint = g_reset = g_idle = NULL;
-    s_last_shown = s_last_remn = -1;
+    s_last_shown = s_last_remn = s_ring_remain = -1;
 }
 
 static void countdown_visibility(bool visible) {
@@ -268,5 +305,5 @@ const app_t app_countdown = { "countdown", COL_TXT, countdown_enter, countdown_t
 // 拍摄用RAM视图；不触发真实操作。/ RAM-only filming adapter; no real actions.
 static void demo_countdown_enter(lv_obj_t *parent,unsigned variant){countdown_build(parent);s_state=variant?ST_RUN:ST_IDLE;show_state(s_state);}
 static void demo_countdown_frame(uint32_t elapsed){if(s_state==ST_RUN){int left=300-(int)(elapsed/1000);draw_mmss(left);draw_ring((left+4)/5);}}
-static void demo_countdown_exit(void){g_ringbox=g_center=g_centerbtn=g_hint=g_reset=g_idle=NULL;s_last_shown=s_last_remn=-1;}
+static void demo_countdown_exit(void){g_ringbox=g_center=g_centerbtn=g_hint=g_reset=g_idle=NULL;s_last_shown=s_last_remn=s_ring_remain=-1;}
 const demo_page_t demo_countdown={.count=2,.enter=demo_countdown_enter,.frame=demo_countdown_frame,.exit=demo_countdown_exit};

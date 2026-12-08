@@ -2,7 +2,8 @@
 
 const lv_font_t *control_small_font(void) {
     static lv_font_t font;
-    font=font_control_18; font.fallback=&font_location_24;
+    static bool ready;
+    if (!ready) { font=font_control_18; font.fallback=&font_location_24; ready=true; }
     return &font;
 }
 lv_obj_t *control_surface(lv_obj_t *parent,int x,int y,int width,int height) {
@@ -47,8 +48,12 @@ lv_obj_t *control_slider(lv_obj_t *parent,int y,int min,int max,int value,
     lv_obj_set_style_radius(o,LV_RADIUS_CIRCLE,LV_PART_MAIN);
     lv_obj_set_style_radius(o,LV_RADIUS_CIRCLE,LV_PART_INDICATOR);
     ui_obj_set_gesture_bubble(o,false);
-    lv_obj_add_event_cb(o,changed,LV_EVENT_VALUE_CHANGED,NULL);
-    lv_obj_add_event_cb(o,released,LV_EVENT_RELEASED,NULL);return o;
+    if(changed)lv_obj_add_event_cb(o,changed,LV_EVENT_VALUE_CHANGED,NULL);
+    if(released) {
+        lv_obj_add_event_cb(o,released,LV_EVENT_RELEASED,NULL);
+        lv_obj_add_event_cb(o,released,LV_EVENT_PRESS_LOST,NULL);
+    }
+    return o;
 }
 static void toggle_row(lv_event_t *e) {
     lv_obj_t *sw=lv_event_get_user_data(e);

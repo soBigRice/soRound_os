@@ -52,7 +52,11 @@ startup_network_result_t startup_network_check(bool beta) {
     if(s_alive){portEXIT_CRITICAL(&s_lock);return waiting;}
     s_alive=true;s_cancel=false;s_url=beta?OTA_URL_BETA:OTA_URL_STABLE;s_result=waiting;
     portEXIT_CRITICAL(&s_lock);
+#ifdef ESP_PLATFORM
+    if(xTaskCreatePinnedToCore(probe,"boot_net",8192,NULL,3,NULL,0)!=pdPASS) {
+#else
     if(xTaskCreate(probe,"boot_net",8192,NULL,5,NULL)!=pdPASS) {
+#endif
         portENTER_CRITICAL(&s_lock);s_alive=false;portEXIT_CRITICAL(&s_lock);
         return (startup_network_result_t){.state=STARTUP_NET_FAILED,.error=ESP_ERR_NO_MEM};
     }

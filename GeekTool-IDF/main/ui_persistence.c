@@ -63,7 +63,11 @@ static bool ensure_worker(void) {
     portEXIT_CRITICAL(&s_mux);
     if(create){
         TaskHandle_t worker=NULL;
+#ifdef ESP_PLATFORM
+        BaseType_t result=xTaskCreatePinnedToCore(store_worker,"ui_store",3072,NULL,1,&worker,0);
+#else
         BaseType_t result=xTaskCreate(store_worker,"ui_store",3072,NULL,1,&worker);
+#endif
         portENTER_CRITICAL(&s_mux);s_worker=result==pdPASS?worker:NULL;s_starting=false;ready=s_worker!=NULL;portEXIT_CRITICAL(&s_mux);
     }
     return ready;
@@ -94,6 +98,17 @@ bool ui_persistence_pending(ui_store_key_t key,void *snapshot,size_t size) {
     if(pending)memcpy(snapshot,slot->data,size);
     portEXIT_CRITICAL(&s_mux);return pending;
 }
+bool ui_persistence_failed(ui_store_key_t key) {
+    if(!valid_key(key))return false;
+    portENTER_CRITICAL(&s_mux);bool failed=s_slots[key].dirty && s_slots[key].failed;portEXIT_CRITICAL(&s_mux);return failed;
+}
+void ui_persistence_flush_async(void) {
+    TickType_t now=xTaskGetTickCount();bool dirty=false;
+    portENTER_CRITICAL(&s_mux);
+    for(unsigned i=0;i<UI_STORE_COUNT;i++)if(s_slots[i].dirty){dirty=true;s_slots[i].due=now;s_slots[i].failed=false;s_slots[i].attempts=0;}
+    portEXIT_CRITICAL(&s_mux);
+    if(dirty && ensure_worker())xTaskNotifyGive(s_worker);
+}
 bool ui_persistence_flush(unsigned timeout_ms) {
     TickType_t started=xTaskGetTickCount();bool dirty=false;
     portENTER_CRITICAL(&s_mux);
@@ -103,12 +118,19 @@ bool ui_persistence_flush(unsigned timeout_ms) {
     if(!ensure_worker())return false;
     xTaskNotifyGive(s_worker);
     for(;;){
-        bool failed=false;dirty=false;
+        bool any_dirty=false,any_active=false,any_failed=false;
         portENTER_CRITICAL(&s_mux);
-        for(unsigned i=0;i<UI_STORE_COUNT;i++){dirty|=s_slots[i].dirty;failed|=s_slots[i].failed;}
+        for(unsigned i=0;i<UI_STORE_COUNT;i++){
+            if(s_slots[i].dirty){
+                any_dirty=true;
+                if(s_slots[i].failed)any_failed=true;
+                else any_active=true;
+            }
+        }
         portEXIT_CRITICAL(&s_mux);
-        if(!dirty)return true;
-        if(failed || xTaskGetTickCount()-started>=pdMS_TO_TICKS(timeout_ms))return false;
+        if(!any_dirty)return true;
+        // 仅当全部脏槽均已完成或失败（无待重试槽）或超时才退出，避免单槽失败阻塞其余槽落盘。
+        if((any_failed && !any_active) || xTaskGetTickCount()-started>=pdMS_TO_TICKS(timeout_ms))return false;
         vTaskDelay(pdMS_TO_TICKS(10));
     }
 }

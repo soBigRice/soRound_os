@@ -30,7 +30,7 @@ static lv_obj_t *g_list;
 static TaskHandle_t s_worker;
 static portMUX_TYPE s_mux = portMUX_INITIALIZER_UNLOCKED;
 static uint32_t s_generation, s_done_generation;
-static bool s_requested, s_active;
+static bool s_requested, s_active, s_starting;
 static bool s_found[0x78];
 static bool s_shown;
 
@@ -52,7 +52,11 @@ static void scan_worker(void *arg) {
             if (!current) break;
             found[a] = i2c_master_probe(board_i2c_bus(), a, 20) == ESP_OK;
             // 把共享 I2C 总线留给触摸/传感器,不连续占满整个地址范围。
+#ifdef ESP_PLATFORM
+            vTaskDelay(pdMS_TO_TICKS(5));
+#else
             vTaskDelay(1);
+#endif
         }
         portENTER_CRITICAL(&s_mux);
         if (s_active && s_generation == generation) {
@@ -66,10 +70,22 @@ static void i2c_enter(lv_obj_t *parent) {
     ui_list_row(g_list, "Scanning I2C...", NULL, 0); ui_list_relayout(g_list);
     portENTER_CRITICAL(&s_mux);
     s_active = s_requested = true; s_generation++;
+    bool create = !s_worker && !s_starting;
+    if (create) s_starting = true;
     portEXIT_CRITICAL(&s_mux);
-    if (!s_worker && xTaskCreate(scan_worker, "i2c_scan", 3072, NULL, 3, &s_worker) != pdPASS) {
-        lv_obj_clean(g_list); ui_list_row(g_list, "Scan task failed", NULL, 0);
-        ui_list_relayout(g_list); s_shown = true; return;
+    if (create) {
+#ifdef ESP_PLATFORM
+        bool ok = xTaskCreatePinnedToCore(scan_worker, "i2c_scan", 3072, NULL, 2, &s_worker, 0) == pdPASS;
+#else
+        bool ok = xTaskCreate(scan_worker, "i2c_scan", 3072, NULL, 3, &s_worker) == pdPASS;
+#endif
+        portENTER_CRITICAL(&s_mux);
+        s_starting = false;
+        portEXIT_CRITICAL(&s_mux);
+        if (!ok) {
+            lv_obj_clean(g_list); ui_list_row(g_list, "Scan task failed", NULL, 0);
+            ui_list_relayout(g_list); s_shown = true; return;
+        }
     }
 }
 static void i2c_tick(void) {

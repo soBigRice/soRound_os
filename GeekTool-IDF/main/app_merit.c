@@ -1,6 +1,7 @@
 #include "demo_mode.h"
 #include "app.h"
 #include "lvgl_compat.h"
+#include "ui_update.h"
 #include "audio_out.h"
 #include "buttons.h"
 #include "merit_store.h"
@@ -71,15 +72,26 @@ static void load_artwork(void) {
     size_t bytes=(size_t)MERIT_ART_WIDTH*MERIT_ART_HEIGHT*2;
     uint8_t *pixels=heap_caps_malloc(bytes,MALLOC_CAP_SPIRAM);
     if(!pixels)return;
+#ifdef ESP_PLATFORM
+    esp_jpeg_image_cfg_t cfg={.indata=(uint8_t *)merit_jpeg,.indata_size=(uint32_t)merit_jpeg_size,
+        .outbuf=pixels,.outbuf_size=(uint32_t)bytes,.out_format=JPEG_IMAGE_FORMAT_RGB565,
+        .out_scale=JPEG_IMAGE_SCALE_0,.flags={.swap_color_bytes=1}};
+#else
     esp_jpeg_image_cfg_t cfg={.indata=(uint8_t *)merit_jpeg,.indata_size=(uint32_t)merit_jpeg_size,
         .outbuf=pixels,.outbuf_size=(uint32_t)bytes,.out_format=JPEG_IMAGE_FORMAT_RGB565,
         .out_scale=JPEG_IMAGE_SCALE_0,.flags={.swap_color_bytes=0}};
+#endif
     esp_jpeg_image_output_t info={0};
     if(esp_jpeg_decode(&cfg,&info)!=ESP_OK||info.width!=MERIT_ART_WIDTH||info.height!=MERIT_ART_HEIGHT) {
         free(pixels);return;
     }
+#ifdef ESP_PLATFORM
+    s_art=(lv_image_dsc_t){.header={.magic=LV_IMAGE_HEADER_MAGIC,.cf=LV_COLOR_FORMAT_RGB565_SWAPPED,
+        .w=MERIT_ART_WIDTH,.h=MERIT_ART_HEIGHT,.stride=MERIT_ART_WIDTH*2},.data=pixels,.data_size=bytes};
+#else
     s_art=(lv_image_dsc_t){.header={.magic=LV_IMAGE_HEADER_MAGIC,.cf=LV_COLOR_FORMAT_RGB565,
         .w=MERIT_ART_WIDTH,.h=MERIT_ART_HEIGHT,.stride=MERIT_ART_WIDTH*2},.data=pixels,.data_size=bytes};
+#endif
 }
 static void update_count(void) {
     char value[32];snprintf(value,sizeof value,"%lu",(unsigned long)s_count);lv_label_set_text(g_count,value);
@@ -120,12 +132,15 @@ static void merit_tick(void) {
     if(buttons_control_pressed())knock(NULL);
     uint32_t now=lv_tick_get();
     if(s_elapsed<HIT_MS) {
+        uint32_t prev=s_elapsed;
         uint32_t delta=now-s_anim_at;s_anim_at=now;
         s_elapsed+=delta>HIT_MS-s_elapsed?HIT_MS-s_elapsed:delta;
         // Hold the complete phrase before fading so it remains legible after a short tap.
         unsigned fade=s_elapsed>200?s_elapsed-200:0;
         lv_obj_set_style_opa(g_plus,255-255*fade/(HIT_MS-200),0);
-        lv_obj_align(g_plus,LV_ALIGN_TOP_MID,0,183-18*s_elapsed/HIT_MS);lv_obj_invalidate(g_wood);
+        lv_obj_align(g_plus,LV_ALIGN_TOP_MID,0,183-18*s_elapsed/HIT_MS);
+        // 木槌回弹与虚影在 ECHO_MS 结束；此后仅淡出漂浮文字，不再重复重绘 310x204 木鱼。
+        if(prev<ECHO_MS)lv_obj_invalidate(g_wood);
     }
     // Coalesce writes after the tap burst; never write Flash for every hit.
     if(s_dirty && now-s_saved_at>=2000 && (now-s_hit_at>=2000 || now-s_saved_at>=20000))save();
@@ -164,7 +179,17 @@ const app_t app_merit={.name="Merit",.color=COL_TXT,.enter=merit_enter,.tick=mer
     .visibility=merit_visibility,.tick_period_ms=20};
 
 // 拍摄用RAM视图；不触发真实操作。/ RAM-only filming adapter; no real actions.
-static void demo_merit_enter(lv_obj_t *parent,unsigned variant){(void)variant;load_artwork();merit_build(parent);}
-static void demo_merit_frame(uint32_t elapsed){s_elapsed=elapsed%1500;if(s_elapsed>HIT_MS)s_elapsed=HIT_MS;char text[20];snprintf(text,sizeof text,"%u",128u+(unsigned)(elapsed/1500));lv_label_set_text(g_count,text);lv_label_set_text(g_plus,words("MERIT +1","功德+1"));lv_obj_set_style_opa(g_plus,s_elapsed<HIT_MS?255-255*s_elapsed/HIT_MS:0,0);lv_obj_invalidate(g_wood);}
-static void demo_merit_exit(void){if(s_art.data){lv_image_cache_drop(&s_art);free((void *)s_art.data);s_art=(lv_image_dsc_t){0};}g_wood=g_count=g_plus=g_hint=g_sound=NULL;}
+static bool demo_merit_prev_ready;
+static uint32_t demo_merit_prev_elapsed;
+static void demo_merit_enter(lv_obj_t *parent,unsigned variant){(void)variant;demo_merit_prev_ready=s_storage_ready;s_storage_ready=true;demo_merit_prev_elapsed=UINT32_MAX;load_artwork();merit_build(parent);}
+static void demo_merit_frame(uint32_t elapsed){
+    uint32_t next=elapsed%1500;if(next>HIT_MS)next=HIT_MS;
+    uint32_t prev=demo_merit_prev_elapsed;demo_merit_prev_elapsed=next;s_elapsed=next;
+    char text[20];snprintf(text,sizeof text,"%u",128u+(unsigned)(elapsed/1500));
+    ui_text(g_count,text);ui_text(g_plus,words("MERIT +1","功德+1"));
+    lv_opa_t opa=(lv_opa_t)(s_elapsed<HIT_MS?255-255*s_elapsed/HIT_MS:0);
+    if(lv_obj_get_style_opa(g_plus,0)!=opa)lv_obj_set_style_opa(g_plus,opa,0);
+    if(prev<ECHO_MS||next<ECHO_MS)lv_obj_invalidate(g_wood);
+}
+static void demo_merit_exit(void){if(s_art.data){lv_image_cache_drop(&s_art);free((void *)s_art.data);s_art=(lv_image_dsc_t){0};}s_storage_ready=demo_merit_prev_ready;g_wood=g_count=g_plus=g_hint=g_sound=NULL;}
 const demo_page_t demo_merit={.count=1,.enter=demo_merit_enter,.frame=demo_merit_frame,.exit=demo_merit_exit};

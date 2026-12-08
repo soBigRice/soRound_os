@@ -1,7 +1,10 @@
 // AXP2101 电源:读电量/状态 + 充电策略(配置充电参数 + 按 die 温度自适应限流:凉快、温中、烫慢)。
 #include "power.h"
 #include "board_config.h"     // 带入 driver/i2c_master.h + board_i2c_bus()
+#include "ui_persistence.h"
 #include "esp_log.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/portmacro.h"
 
 #define AXP2101_ADDR  0x34
 
@@ -16,9 +19,17 @@
 static i2c_master_dev_handle_t s_dev;
 static int     s_tier;            // 当前温度档:0=FAST 1=MID 2=SLOW
 static uint8_t s_chg_code = 0;    // 已写入的 0x62 电流档(变了才写,省 I2C)
+static portMUX_TYPE s_cache_mux = portMUX_INITIALIZER_UNLOCKED;
+static bool        s_cache_valid;
+static int         s_cache_soc;
+static pwr_state_t s_cache_st;
 
 static bool rd_reg(uint8_t reg, uint8_t *val) {
     return s_dev && i2c_master_transmit_receive(s_dev, &reg, 1, val, 1, 50) == ESP_OK;
+}
+
+static bool rd_regs(uint8_t reg, uint8_t *buf, size_t n) {
+    return s_dev && i2c_master_transmit_receive(s_dev, &reg, 1, buf, n, 50) == ESP_OK;
 }
 
 static bool wr_reg(uint8_t reg, uint8_t val) {
@@ -26,11 +37,11 @@ static bool wr_reg(uint8_t reg, uint8_t val) {
     return s_dev && i2c_master_transmit(s_dev, buf, 2, 50) == ESP_OK;
 }
 
-// 读 AXP2101 内部 die 温度(14-bit:0x3C 高6 / 0x3D 低8;T = 22 + (7274-raw)/20,取自 XPowersLib)
+// 读 AXP2101 内部 die 温度(14-bit:0x3C 高6 / 0x3D 低8;单次 2 字节连续读防高低字节撕裂)
 static bool read_die_temp(float *t) {
-    uint8_t h, l;
-    if (!rd_reg(0x3C, &h) || !rd_reg(0x3D, &l)) return false;
-    uint16_t raw = ((uint16_t)(h & 0x3F) << 8) | l;
+    uint8_t b[2];
+    if (!rd_regs(0x3C, b, 2)) return false;
+    uint16_t raw = ((uint16_t)(b[0] & 0x3F) << 8) | b[1];
     if (raw > 16383) return false;
     *t = 22.0f + (7274.0f - (float)raw) / 20.0f;
     return true;
@@ -66,6 +77,8 @@ void power_init(void) {
 }
 
 void power_off(void) {
+    // 真正断电前同步刷完异步持久化队列，避免丢失最近的设置/成长/功德快照。
+    (void)ui_persistence_flush(1500);
     uint8_t v;
     if (rd_reg(0x10, &v)) wr_reg(0x10, v | 0x01);   // 置 SOFT_OFF 位
 }
@@ -80,16 +93,35 @@ void power_key_init(void) {
 int power_key_event(void) {
     uint8_t s;
     if (!rd_reg(0x49, &s)) return 0;
-    if (s & 0x08) { wr_reg(0x49, 0x08); return 1; }   // 短按
-    if (s & 0x04) { wr_reg(0x49, 0x04); return 2; }   // 长按
-    return 0;
+    uint8_t mask = s & 0x0C;
+    if (!mask) return 0;
+    wr_reg(0x49, mask);                                          // 一次清掉短/长按位，避免双位同时置位残留
+    if (mask & 0x08) return 1;                                   // 短按
+    return 2;                                                    // 长按
 }
 
-// 音频 codec(ES7210/ES8311)由 AXP2101 ALDO1 供电。只开 ALDO1、不动其它轨(别影响已工作的显示)。
+// 音频 codec(ES7210/ES8311)由 AXP2101 ALDO1 供电。只开/关 ALDO1、不动其它轨(别影响已工作的显示)。
 void power_audio_on(void) {
     wr_reg(0x92, (3300 - 500) / 100);                 // ALDO1 = 3.3V
     uint8_t v;
     if (rd_reg(0x90, &v)) wr_reg(0x90, v | 0x01);     // 使能 ALDO1(bit0),保留其它 LDO 状态
+}
+
+void power_audio_off(void) {
+    uint8_t v;
+    if (rd_reg(0x90, &v) && (v & 0x01)) wr_reg(0x90, v & ~0x01);
+}
+
+bool power_cached(int *soc, pwr_state_t *st) {
+    portENTER_CRITICAL(&s_cache_mux);
+    bool valid = s_cache_valid;
+    int cached_soc = s_cache_soc;
+    pwr_state_t cached_st = s_cache_st;
+    portEXIT_CRITICAL(&s_cache_mux);
+    if (!valid) return false;
+    if (soc) *soc = cached_soc;
+    if (st)  *st  = cached_st;
+    return true;
 }
 
 bool power_read(int *soc, pwr_state_t *st) {
@@ -98,14 +130,16 @@ bool power_read(int *soc, pwr_state_t *st) {
 
     int  dir  = (s2 & 0x60) >> 5;       // 0x01[6:5]:1=充电,2=放电
     bool done = (s2 & 0x07) == 0x04;    // 0x01[2:0]==100:充电完成
+    pwr_state_t state = done ? PWR_FULL : (dir == 1) ? PWR_CHARGING : (dir == 2) ? PWR_DISCHARGING : PWR_UNKNOWN;
+
+    portENTER_CRITICAL(&s_cache_mux);
+    s_cache_soc = lvl;
+    s_cache_st = state;
+    s_cache_valid = true;
+    portEXIT_CRITICAL(&s_cache_mux);
 
     if (soc) *soc = lvl;                // 0xA4:电量百分比 0-100
-    if (st) {
-        if (done)          *st = PWR_FULL;
-        else if (dir == 1) *st = PWR_CHARGING;
-        else if (dir == 2) *st = PWR_DISCHARGING;
-        else               *st = PWR_UNKNOWN;
-    }
+    if (st)  *st  = state;
     return true;
 }
 

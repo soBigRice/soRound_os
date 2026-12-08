@@ -97,23 +97,29 @@ static void digits_event(const lv_obj_class_t *cls, lv_event_t *e) {
     lv_obj_init_draw_rect_dsc(o, LV_PART_MAIN, &rect); // 遵循 LVGL 的父层透明度
     lv_area_t coords;
     lv_obj_get_coords(o, &coords);
+    const lv_area_t *clip = &layer->_clip_area;
     int x = coords.x1;
     for (unsigned k = 0; d->text[k]; k++) {
         char c = d->text[k];
-        rect.bg_color = lv_color_hex(c == ':' ? d->colon_color : d->color);
-        for (int row = 0; row < 7; row++) {
-            for (int col = 0; col < 5; col++) {
-                bool dot = c >= '0' && c <= '9' && glyph_font5x7[c - '0'][row][col] == '1';
-                if (c == ':') dot = col == 0 && (row == 2 || row == 4);
-                if (!dot) continue;
-                int cx = x + col * d->pitch + d->pitch / 2;
+        int cw = char_width(c, d->pitch);
+        if (x <= clip->x2 && x + cw - 1 >= clip->x1) {
+            rect.bg_color = lv_color_hex(c == ':' ? d->colon_color : d->color);
+            for (int row = 0; row < 7; row++) {
                 int cy = coords.y1 + row * d->pitch + d->pitch / 2;
-                lv_area_t a = {cx - d->radius, cy - d->radius,
-                               cx + d->radius - 1, cy + d->radius - 1};
-                lv_draw_rect(layer, &rect, &a);
+                if (cy + d->radius - 1 < clip->y1 || cy - d->radius > clip->y2) continue;
+                for (int col = 0; col < 5; col++) {
+                    bool dot = c >= '0' && c <= '9' && glyph_font5x7[c - '0'][row][col] == '1';
+                    if (c == ':') dot = col == 0 && (row == 2 || row == 4);
+                    if (!dot) continue;
+                    int cx = x + col * d->pitch + d->pitch / 2;
+                    lv_area_t a = {cx - d->radius, cy - d->radius,
+                                   cx + d->radius - 1, cy + d->radius - 1};
+                    if (a.x2 < clip->x1 || a.x1 > clip->x2) continue;
+                    lv_draw_rect(layer, &rect, &a);
+                }
             }
         }
-        x += char_width(c, d->pitch) + d->pitch;
+        x += cw + d->pitch;
     }
 }
 

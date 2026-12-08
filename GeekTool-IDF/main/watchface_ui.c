@@ -11,6 +11,7 @@
 #include "watchface_geometry.h"
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <ctype.h>
 
@@ -25,25 +26,53 @@ typedef struct {
     bool preview;
 } draw_t;
 static int scaled(const draw_t *d, float v) {return (int)lroundf(v*d->size/466.0f);}
+static inline bool area_hits_clip(lv_layer_t *layer,int x1,int y1,int x2,int y2) {
+    const lv_area_t *c=&layer->_clip_area;
+    return !(x2<c->x1 || x1>c->x2 || y2<c->y1 || y1>c->y2);
+}
+static float s_cos60[60],s_sin60[60];
+static bool s_lut60_ready;
+static void ensure_lut60(void) {
+    if(s_lut60_ready)return;
+    for(int i=0;i<60;++i){float a=i*PI/30.0f;s_sin60[i]=sinf(a);s_cos60[i]=cosf(a);}
+    s_lut60_ready=true;
+}
 static void dot(const draw_t *d,float x,float y,float diameter,uint32_t color) {
-    tools_dot(d->layer,d->x+scaled(d,x),d->y+scaled(d,y),LV_MAX(1,scaled(d,diameter)),color);
+    int px=d->x+scaled(d,x),py=d->y+scaled(d,y),diam=LV_MAX(1,scaled(d,diameter));
+    int r=diam/2+1;
+    if(!area_hits_clip(d->layer,px-r,py-r,px+r,py+r))return;
+    tools_dot(d->layer,px,py,diam,color);
 }
 static void line(const draw_t *d,float x1,float y1,float x2,float y2,float width,uint32_t color) {
-    tools_line(d->layer,d->x+scaled(d,x1),d->y+scaled(d,y1),d->x+scaled(d,x2),d->y+scaled(d,y2),LV_MAX(1,scaled(d,width)),color);
+    int ax=d->x+scaled(d,x1),ay=d->y+scaled(d,y1),bx=d->x+scaled(d,x2),by=d->y+scaled(d,y2);
+    int w=LV_MAX(1,scaled(d,width)),pad=w/2+2;
+    if(!area_hits_clip(d->layer,LV_MIN(ax,bx)-pad,LV_MIN(ay,by)-pad,LV_MAX(ax,bx)+pad,LV_MAX(ay,by)+pad))return;
+    tools_line(d->layer,ax,ay,bx,by,w,color);
 }
 static void bar(const draw_t *d,float x1,float y1,float x2,float y2,float width,uint32_t color) {
+    int ax=d->x+scaled(d,x1),ay=d->y+scaled(d,y1),bx=d->x+scaled(d,x2),by=d->y+scaled(d,y2);
+    int w=LV_MAX(1,scaled(d,width)),pad=w/2+2;
+    if(!area_hits_clip(d->layer,LV_MIN(ax,bx)-pad,LV_MIN(ay,by)-pad,LV_MAX(ax,bx)+pad,LV_MAX(ay,by)+pad))return;
     lv_draw_line_dsc_t l;lv_draw_line_dsc_init(&l);
-    l.p1=(lv_point_precise_t){d->x+scaled(d,x1),d->y+scaled(d,y1)};
-    l.p2=(lv_point_precise_t){d->x+scaled(d,x2),d->y+scaled(d,y2)};
-    l.width=LV_MAX(1,scaled(d,width));l.color=lv_color_hex(color);
+    l.p1=(lv_point_precise_t){ax,ay};
+    l.p2=(lv_point_precise_t){bx,by};
+    l.width=w;l.color=lv_color_hex(color);
     // Rectangular clock ticks must not inherit the tool UI's round line caps.
     lv_draw_line(d->layer,&l);
 }
 static void arc(const draw_t *d,int radius,float start,float end,int width,uint32_t color) {
     if(end<=start)return;
+    int cx=d->x+scaled(d,233),cy=d->y+scaled(d,233),r=scaled(d,radius),w=LV_MAX(1,scaled(d,width));
+    if(!area_hits_clip(d->layer,cx-r-2,cy-r-2,cx+r+2,cy+r+2))return;
+    const lv_area_t *c=&d->layer->_clip_area;
+    int inner=r-w-2;
+    if(inner>0) {
+        int dx=LV_MAX(abs(c->x1-cx),abs(c->x2-cx)),dy=LV_MAX(abs(c->y1-cy),abs(c->y2-cy));
+        if(dx*dx+dy*dy<inner*inner)return;
+    }
     lv_draw_arc_dsc_t a;lv_draw_arc_dsc_init(&a);
-    a.center=(lv_point_t){d->x+scaled(d,233),d->y+scaled(d,233)};
-    a.radius=scaled(d,radius);a.width=LV_MAX(1,scaled(d,width));a.color=lv_color_hex(color);
+    a.center=(lv_point_t){cx,cy};
+    a.radius=r;a.width=w;a.color=lv_color_hex(color);
     // LVGL's angle fields are unsigned. Normalize negative clock angles before assignment.
     bool full=end-start>=360.0f;
     a.start_angle=full?0:fmodf(start+360.0f,360.0f);
@@ -70,12 +99,17 @@ static const lv_font_t *font(const draw_t *d,int size) {
 }
 static void aligned_text(const draw_t *d,const char *value,int x,int cy,int width,int size,uint32_t color,int spacing,bool left) {
     if(!value[0])return;
-    const lv_font_t *f=font(d,size);lv_point_t bounds;
-    int w=scaled(d,width),space=scaled(d,spacing);
+    const lv_font_t *f=font(d,size);
+    int w=scaled(d,width),start=d->x+scaled(d,x)-(left?0:w/2);
+    int approx_top=d->y+scaled(d,cy)-f->line_height;
+    if(!area_hits_clip(d->layer,start,approx_top,start+w-1,approx_top+f->line_height*2))return;
+    lv_point_t bounds;
+    int space=scaled(d,spacing);
     lv_text_get_size(&bounds,value,f,space,0,w,LV_TEXT_FLAG_NONE);
+    int top=d->y+scaled(d,cy)-bounds.y/2;
+    if(!area_hits_clip(d->layer,start,top,start+w-1,top+bounds.y-1))return;
     lv_draw_label_dsc_t l;lv_draw_label_dsc_init(&l);
     l.font=f;l.text=value;l.text_local=1;l.color=lv_color_hex(color);l.align=left?LV_TEXT_ALIGN_LEFT:LV_TEXT_ALIGN_CENTER;l.letter_space=space;
-    int start=d->x+scaled(d,x)-(left?0:w/2),top=d->y+scaled(d,cy)-bounds.y/2;
     lv_area_t a={start,top,start+w-1,top+bounds.y-1};lv_draw_label(d->layer,&l,&a);
 }
 static void text(const draw_t *d,const char *value,int cx,int cy,int width,int size,uint32_t color,int spacing) {
@@ -126,13 +160,16 @@ static void matrix(const draw_t *d,const char *value,int cx,int cy,int pitch,int
     }
 }
 static void ticks(const draw_t *d,int radius,int active,bool bars) {
+    ensure_lut60();
     for(int i=0;i<60;++i) {
-        float a=i*PI/30-PI/2;bool major=i%5==0;
+        // cos(i*PI/30 - PI/2) == sin(i*PI/30), sin(i*PI/30 - PI/2) == -cos(i*PI/30)
+        float sx=s_sin60[i],sy=-s_cos60[i];
+        bool major=i%5==0;
         uint32_t c=i==active?COL_RED:major?WHITE:GRAY;
         if(bars) {
             int inner=radius-(major?14:8);
-            bar(d,233+cosf(a)*inner,233+sinf(a)*inner,233+cosf(a)*radius,233+sinf(a)*radius,major?3:2,c);
-        } else dot(d,233+cosf(a)*radius,233+sinf(a)*radius,i==active?7:major?6:3,c);
+            bar(d,233+sx*inner,233+sy*inner,233+sx*radius,233+sy*radius,major?3:2,c);
+        } else dot(d,233+sx*radius,233+sy*radius,i==active?7:major?6:3,c);
     }
 }
 static void wifi_icon(const draw_t *d,int cx,int cy,uint32_t color) {
@@ -180,11 +217,14 @@ static void status(const draw_t *d,const watchface_data_t *data,int theme) {
 }
 static void weather_icon(const draw_t *d,int code,int cx,int cy,int width) {
     const weather_artwork_t *art=weather_artwork_for(code,true);if(!art)return;
+    int sw=scaled(d,width);
+    int scale=sw*256/(int)art->image->header.w;
+    int height=(int)art->image->header.h*scale/256;
+    int left=d->x+scaled(d,cx)-sw/2,top=d->y+scaled(d,cy)-height/2;
+    if(!area_hits_clip(d->layer,left,top,left+sw,top+height))return;
     lv_draw_image_dsc_t image;lv_draw_image_dsc_init(&image);image.src=art->image;image.pivot=(lv_point_t){0,0};
-    image.scale_x=image.scale_y=scaled(d,width)*256/(int)art->image->header.w;
+    image.scale_x=image.scale_y=scale;
     image.antialias=1;
-    int height=(int)art->image->header.h*image.scale_y/256;
-    int left=d->x+scaled(d,cx)-scaled(d,width)/2,top=d->y+scaled(d,cy)-height/2;
     lv_area_t a={left,top,left+(int)art->image->header.w-1,top+(int)art->image->header.h-1};
     lv_draw_image(d->layer,&image,&a);
 }
@@ -250,25 +290,46 @@ static void weather(const draw_t *d,const watchface_data_t *data,int theme,const
         temperature_range(d,data,383,theme==1);
     }
 }
+static lv_opa_t image_dim_opa(const lv_image_dsc_t *img) {
+    if(!img || (img->header.cf!=LV_COLOR_FORMAT_RGB565 && img->header.cf!=LV_COLOR_FORMAT_RGB565_SWAPPED) ||
+       img->header.w!=466 || img->header.h!=466)return LV_OPA_20;
+    const uint16_t *pixels=(const uint16_t *)img->data;
+    int stride=img->header.stride/2;
+    if(stride<466)return LV_OPA_20;
+    // 用 3 个采样点指纹缓存，避免 40 行分块每帧重复扫 12 次 PSRAM，同时兼容原地改像素的测试。
+    static const uint8_t *s_cached_ptr;
+    static uint16_t s_cached_s0,s_cached_s1,s_cached_s2;
+    static lv_opa_t s_cached_opa=LV_OPA_20;
+    uint16_t s0=pixels[80*stride+120],s1=pixels[144*stride+232],s2=pixels[208*stride+344];
+    if(img->data==s_cached_ptr && s0==s_cached_s0 && s1==s_cached_s1 && s2==s_cached_s2)return s_cached_opa;
+    bool swapped=img->header.cf==LV_COLOR_FORMAT_RGB565_SWAPPED;
+    lv_opa_t opa=LV_OPA_20;
+    for(int y=80;y<218&&opa==LV_OPA_20;y+=16)for(int x=120;x<346;x+=16) {
+        uint16_t raw=pixels[y*stride+x];
+        uint16_t p=swapped?(uint16_t)((raw>>8)|(raw<<8)):raw;
+        int luminance=(((p>>11)&31)*255/31*299+((p>>5)&63)*255/63*587+(p&31)*255/31*114)/1000;
+        if(luminance>140){opa=LV_OPA_70;break;}
+    }
+    s_cached_ptr=img->data;s_cached_s0=s0;s_cached_s1=s1;s_cached_s2=s2;s_cached_opa=opa;
+    return opa;
+}
 static void image_face(const draw_t *d,const watchface_data_t *data,int theme,const char *time) {
     if(data->image&&!data->aod) {
+        lv_opa_t dim=image_dim_opa(data->image);
         lv_draw_image_dsc_t image;lv_draw_image_dsc_init(&image);image.src=data->image;
         image.pivot=(lv_point_t){0,0};image.scale_x=image.scale_y=d->size*256/466;
-        image.clip_radius=LV_RADIUS_CIRCLE;image.antialias=1;
-        // Tone mapping protects white time against arbitrary custom backgrounds without a black card.
-        image.recolor=lv_color_black();image.recolor_opa=LV_OPA_20;
-        // A bright custom image must still support readable white time and gray date.
-        // Sample only the time/date region; dark default photographs retain their normal detail.
-        if(data->image->header.cf==LV_COLOR_FORMAT_RGB565&&data->image->header.w==466&&data->image->header.h==466) {
-            const uint16_t *pixels=(const uint16_t *)data->image->data;
-            int stride=data->image->header.stride/2;
-            if(stride>=466)for(int y=80;y<218;y+=16)for(int x=120;x<346;x+=16) {
-                uint16_t p=pixels[y*stride+x];
-                int luminance=(((p>>11)&31)*255/31*299+((p>>5)&63)*255/63*587+(p&31)*255/31*114)/1000;
-                if(luminance>140)image.recolor_opa=LV_OPA_70;
-            }
+        if(d->preview || d->size!=466) {
+            image.clip_radius=LV_RADIUS_CIRCLE;image.antialias=1;
+            image.recolor=lv_color_black();image.recolor_opa=dim;
+            lv_area_t a={d->x,d->y,d->x+465,d->y+465};lv_draw_image(d->layer,&image,&a);
+        } else {
+            // 全屏 466×466 图片关闭 recolor 与圆角遮罩，直接走 RGB565_SWAPPED memcpy 快速路径，
+            // 再用半透明黑矩形做同样强度的暗角压暗。
+            lv_area_t a={d->x,d->y,d->x+465,d->y+465};lv_draw_image(d->layer,&image,&a);
+            lv_draw_rect_dsc_t shade;lv_draw_rect_dsc_init(&shade);
+            shade.bg_color=lv_color_black();shade.bg_opa=dim;
+            lv_draw_rect(d->layer,&shade,&a);
         }
-        lv_area_t a={d->x,d->y,d->x+465,d->y+465};lv_draw_image(d->layer,&image,&a);
     }
     if(theme==0) {date(d,&data->time,104);text(d,time,233,179,354,104,WHITE,0);}
     else if(theme==1) {text(d,time,233,137,334,104,WHITE,0);date(d,&data->time,204);}
@@ -277,14 +338,18 @@ static void image_face(const draw_t *d,const watchface_data_t *data,int theme,co
 }
 static void needle_polygon(const draw_t *d,float angle,const float points[][2],int count,uint32_t color) {
     float p[24][2],s=sinf(angle),c=cosf(angle),scale=d->size/466.0f;
-    float top=INFINITY,bottom=-INFINITY;
+    float top=INFINITY,bottom=-INFINITY,min_x=INFINITY,max_x=-INFINITY;
     for(int i=0;i<count;++i){p[i][0]=d->x+(233+points[i][0]*c-points[i][1]*s)*scale;
         p[i][1]=d->y+(233+points[i][0]*s+points[i][1]*c)*scale;
-        top=fminf(top,p[i][1]);bottom=fmaxf(bottom,p[i][1]);}
+        top=fminf(top,p[i][1]);bottom=fmaxf(bottom,p[i][1]);
+        min_x=fminf(min_x,p[i][0]);max_x=fmaxf(max_x,p[i][0]);}
+    const lv_area_t *clip=&d->layer->_clip_area;
+    int y_start=LV_MAX(clip->y1,(int)floorf(top)),y_end=LV_MIN(clip->y2,(int)ceilf(bottom));
+    if(y_start>y_end || (int)ceilf(max_x)<clip->x1 || (int)floorf(min_x)>clip->x2)return;
     // Triangle fans antialias their shared edges, leaving seams inside solid hands.
     // Fill each convex contour once; only its outside edge gets four-sample coverage.
     lv_draw_rect_dsc_t r;lv_draw_rect_dsc_init(&r);r.bg_color=lv_color_hex(color);
-    for(int y=(int)floorf(top);y<=(int)ceilf(bottom);++y){
+    for(int y=y_start;y<=y_end;++y){
         float left[4],right[4],lo=INFINITY,hi=-INFINITY,solid_lo=-INFINITY,solid_hi=INFINITY;
         int samples=0;
         for(int sample=0;sample<4;++sample){float sy=y-.375f+sample*.25f;left[sample]=INFINITY;right[sample]=-INFINITY;
@@ -295,8 +360,10 @@ static void needle_polygon(const draw_t *d,float angle,const float points[][2],i
                 solid_lo=fmaxf(solid_lo,left[sample]);solid_hi=fminf(solid_hi,right[sample]);}
         }
         if(!samples)continue;
-        int first=(int)floorf(lo+.5f),last=(int)ceilf(hi-.5f);
-        int a=samples==4?(int)ceilf(solid_lo+.5f):last+1,b=samples==4?(int)floorf(solid_hi-.5f):first-1;
+        int first=LV_MAX(clip->x1,(int)floorf(lo+.5f)),last=LV_MIN(clip->x2,(int)ceilf(hi-.5f));
+        if(first>last)continue;
+        int a=samples==4?LV_MAX(first,(int)ceilf(solid_lo+.5f)):last+1;
+        int b=samples==4?LV_MIN(last,(int)floorf(solid_hi-.5f)):first-1;
         if(a<=b){r.bg_opa=LV_OPA_COVER;lv_area_t area={a,y,b,y};lv_draw_rect(d->layer,&r,&area);}
         for(int x=first;x<=last;++x){if(x>=a&&x<=b)continue;float coverage=0;
             for(int sample=0;sample<4;++sample)if(left[sample]<=right[sample]){

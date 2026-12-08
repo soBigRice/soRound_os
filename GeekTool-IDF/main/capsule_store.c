@@ -24,8 +24,10 @@ static bool s_mounted,s_recovered;
 static FILE *s_file;
 static uint32_t s_bytes,s_budget;
 static char s_final[CAPSULE_PATH_BYTES];
+static capsule_catalog_t s_begin_catalog;
 #ifndef CAPSULE_STORE_HOST
 static wl_handle_t s_wl=WL_INVALID_HANDLE;
+static char s_io_buf[4096];
 #endif
 
 static uint32_t guard_crc(const uint8_t *p,size_t n) {
@@ -75,7 +77,7 @@ capsule_result_t capsule_store_mount(void) {
     // 未完成录音只有临时名；清理不完整文件，不把它冒充已保存。
     // Interrupted recordings retain a temporary name and never appear as saved clips.
     struct stat st;
-    if(!stat(TEMP_PATH,&st)){if(unlink(TEMP_PATH))return CAPSULE_IO_ERROR;s_recovered=true;}
+    if(!stat(TEMP_PATH,&st)){if(unlink(TEMP_PATH)){capsule_store_unmount();return CAPSULE_IO_ERROR;}s_recovered=true;}
     return CAPSULE_OK;
 }
 void capsule_store_unmount(void) {
@@ -85,6 +87,7 @@ void capsule_store_unmount(void) {
     s_wl=WL_INVALID_HANDLE;
 #endif
     s_mounted=false;
+    s_recovered=false;
 }
 bool capsule_store_path(const char *name,char path[CAPSULE_PATH_BYTES]) {
     if(!capsule_name_valid(name))return false;
@@ -109,7 +112,7 @@ capsule_result_t capsule_store_list(capsule_catalog_t *catalog) {
     struct dirent *de;
     while((de=readdir(d))) {
         if(!capsule_name_valid(de->d_name))continue;
-        if(catalog->count==CAPSULE_MAX_FILES){closedir(d);return CAPSULE_FULL;}
+        if(catalog->count==CAPSULE_MAX_FILES){closedir(d);qsort(catalog->entries,catalog->count,sizeof catalog->entries[0],newest);return CAPSULE_FULL;}
         capsule_entry_t *e=&catalog->entries[catalog->count++];memcpy(e->name,de->d_name,13);
         char path[CAPSULE_PATH_BYTES];capsule_store_path(e->name,path);struct stat st;
         FILE *f=fopen(path,"rb");e->valid=f && capsule_wav_open(f,&e->bytes);if(f)fclose(f);
@@ -121,13 +124,16 @@ capsule_result_t capsule_store_list(capsule_catalog_t *catalog) {
 capsule_result_t capsule_store_begin(void) {
     if(!s_mounted)return CAPSULE_UNCONFIGURED;
     if(s_file)return CAPSULE_INVALID;
-    capsule_catalog_t catalog;capsule_result_t r=capsule_store_list(&catalog);if(r!=CAPSULE_OK)return r;
-    if(catalog.count>=CAPSULE_MAX_FILES || catalog.free_bytes<CAPSULE_MIN_FREE+4096)return CAPSULE_FULL;
-    time_t now=time(NULL);uint32_t id=now>0?(uint32_t)now:1;if(catalog.count){uint32_t last=(uint32_t)strtoul(catalog.entries[0].name,NULL,16);if(id<=last)id=last+1;}
+    capsule_result_t r=capsule_store_list(&s_begin_catalog);if(r!=CAPSULE_OK)return r;
+    if(s_begin_catalog.count>=CAPSULE_MAX_FILES || s_begin_catalog.free_bytes<CAPSULE_MIN_FREE+4096)return CAPSULE_FULL;
+    time_t now=time(NULL);uint32_t id=now>0?(uint32_t)now:1;if(s_begin_catalog.count){uint32_t last=(uint32_t)strtoul(s_begin_catalog.entries[0].name,NULL,16);if(id<=last)id=last+1;}
     if(!id)return CAPSULE_FULL;
     char name[13];snprintf(name,sizeof name,"%08lX.WAV",(unsigned long)id);capsule_store_path(name,s_final);
-    s_budget=catalog.free_bytes-CAPSULE_MIN_FREE-44;if(s_budget>CAPSULE_MAX_BYTES)s_budget=CAPSULE_MAX_BYTES;s_budget&=~1u;
+    s_budget=s_begin_catalog.free_bytes-CAPSULE_MIN_FREE-44;if(s_budget>CAPSULE_MAX_BYTES)s_budget=CAPSULE_MAX_BYTES;s_budget&=~1u;
     s_file=fopen(TEMP_PATH,"wb");if(!s_file)return errno==ENOSPC?CAPSULE_FULL:CAPSULE_IO_ERROR;
+#ifndef CAPSULE_STORE_HOST
+    setvbuf(s_file,s_io_buf,_IOFBF,sizeof s_io_buf);
+#endif
     uint8_t h[44];capsule_wav_header(h,0);s_bytes=0;
     if(fwrite(h,1,44,s_file)!=44){(void)capsule_store_finish(false);return CAPSULE_IO_ERROR;}
     return CAPSULE_OK;

@@ -37,6 +37,7 @@ static lv_image_dsc_t s_cover_image, s_overlay_image, s_track_image;
 static uint32_t s_cover_revision, s_overlay_revision, s_rotation_at;
 static int32_t s_rotation;
 static bool s_volume_open;
+static int s_overlay_lyrics_mode;
 
 static void update_connection(void);
 static void build_mode(void);
@@ -50,7 +51,7 @@ static void free_media_view(void) {
     lv_image_cache_drop(&s_cover_image); lv_image_cache_drop(&s_overlay_image); lv_image_cache_drop(&s_track_image);
     heap_caps_free(s_cover_pixels); heap_caps_free(s_overlay_pixels);
     s_cover_pixels = s_overlay_pixels = NULL;
-    s_cover_revision = s_overlay_revision = 0; s_rotation = 0; s_volume_open = false;
+    s_cover_revision = s_overlay_revision = 0; s_rotation = 0; s_volume_open = false; s_overlay_lyrics_mode = -1;
 }
 
 static void update_media_view(void) {
@@ -63,8 +64,14 @@ static void update_media_view(void) {
         if (s_cover_pixels && s_cover_revision != state.artwork_revision &&
             remote_media_copy_artwork(s_cover_pixels, REMOTE_MEDIA_ARTWORK_BYTES, state.artwork_revision)) {
             lv_image_cache_drop(&s_cover_image);
+#ifdef ESP_PLATFORM
+            lv_draw_sw_rgb565_swap(s_cover_pixels, 466 * 466);
+            s_cover_image = (lv_image_dsc_t){.header={.magic=LV_IMAGE_HEADER_MAGIC,.cf=LV_COLOR_FORMAT_RGB565_SWAPPED,
+                .w=466,.h=466,.stride=932},.data=s_cover_pixels,.data_size=REMOTE_MEDIA_ARTWORK_BYTES};
+#else
             s_cover_image = (lv_image_dsc_t){.header={.magic=LV_IMAGE_HEADER_MAGIC,.cf=LV_COLOR_FORMAT_RGB565,
                 .w=466,.h=466,.stride=932},.data=s_cover_pixels,.data_size=REMOTE_MEDIA_ARTWORK_BYTES};
+#endif
             lv_image_set_src(g_cover, &s_cover_image); s_cover_revision = state.artwork_revision;
         }
         artwork = s_cover_pixels && s_cover_revision == state.artwork_revision;
@@ -87,10 +94,14 @@ static void update_media_view(void) {
     }
     ui_obj_set_hidden(g_cover, !artwork); ui_obj_set_hidden(g_overlay, !overlay);
     ui_obj_set_hidden(g_track, !overlay || !state.lyrics_available);
-    // 歌词放在控件下方；无歌词时原纹理的前段是曲名，放回控件上方。
+    // 歌词放在控件下方；无歌词时原纹理的前段是曲名，放回控件上方。仅在模式变化时修改位置/缩放。
     // Lyrics sit below the controls; without lyrics the leading region holds the track title above them.
-    lv_obj_set_pos(g_overlay, 58, state.lyrics_available ? 278 : 82);
-    lv_image_set_scale(g_overlay, state.lyrics_available ? 224 : 256);
+    int lyrics_mode = state.lyrics_available ? 1 : 0;
+    if (s_overlay_lyrics_mode != lyrics_mode) {
+        s_overlay_lyrics_mode = lyrics_mode;
+        lv_obj_set_pos(g_overlay, 58, state.lyrics_available ? 278 : 82);
+        lv_image_set_scale(g_overlay, state.lyrics_available ? 224 : 256);
+    }
     ui_obj_set_hidden(g_media_hint, overlay);
     // 只有主机确认正在播放才显示暂停；未同步时播放图标仍是切换入口，不猜测点击结果。
     // Only confirmed playback shows pause; an unsynced play icon remains a toggle without guessing its result.
@@ -457,7 +468,8 @@ static void mouse_visibility(bool visible) {
 }
 
 static void mouse_exit(void) {
-    clear_input(); ble_hid_stop();
+    clear_input();
+    if (s_started) ble_hid_stop();
     remote_media_set_visible(false); free_media_view();
     g_parent = g_body = g_status = g_pad = g_drag = g_time = NULL;
     s_started = s_ready = s_timer_running = false;

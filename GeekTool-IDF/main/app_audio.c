@@ -26,6 +26,7 @@ typedef enum { CAPTURE_STARTING, CAPTURE_READY, CAPTURE_FAILED } capture_state_t
 
 static float              s_band[NB];          // 0..1 平滑后的频段能量
 static volatile bool      s_run;
+static bool               s_starting;
 static TaskHandle_t       s_worker;
 static portMUX_TYPE       s_mux = portMUX_INITIALIZER_UNLOCKED;
 static volatile bool      s_visible = true;
@@ -49,16 +50,17 @@ static void audio_task(void *arg) {
     bool owns_bus = false;
     uint32_t failed_generation = UINT32_MAX;
     static int16_t buf[WIN];
+    static float norm[WIN];
     float coeff[NB];
     for (int b = 0; b < NB; b++) {                          // 频率 80Hz..6kHz 对数分布
         float f = 80.0f * powf(6000.0f / 80.0f, (float)b / (NB - 1));
         coeff[b] = 2.0f * cosf(2.0f * (float)M_PI * f / SR);
     }
-    int logdiv = 0;
     unsigned missed = 0;
     for (;;) {
         portENTER_CRITICAL(&s_mux);
         bool run = s_run;
+        bool visible = s_visible;
         uint32_t generation = s_generation;
         portEXIT_CRITICAL(&s_mux);
         if (!run) {
@@ -68,6 +70,12 @@ static void audio_task(void *arg) {
             if (stop) s_worker = NULL;
             portEXIT_CRITICAL(&s_mux);
             if (stop) { vTaskDelete(NULL); return; }
+            continue;
+        }
+        if (!visible) {
+            // 锁屏/快捷面板遮挡时立即释放麦克风和音频总线，避免后台空转耗电或阻塞闹铃。
+            if (owns_bus) { audio_mic_stop(); audio_bus_release(); owns_bus = false; }
+            ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
             continue;
         }
         if (!owns_bus) {
@@ -81,7 +89,6 @@ static void audio_task(void *arg) {
             }
             owns_bus = true;
         }
-        if (!s_visible) { ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(80)); continue; }
         int n = audio_mic_read(buf, WIN);
         if (n <= 0) {
             if (++missed >= 3) capture_publish(generation, CAPTURE_FAILED, NULL);
@@ -89,22 +96,21 @@ static void audio_task(void *arg) {
         }
         missed = 0;
 
-        float rms = 0;
-        for (int i = 0; i < n; i++) rms += (float)buf[i] * buf[i];
-        rms = sqrtf(rms / n);
+        const float inv = 1.0f / 32768.0f;
+        for (int i = 0; i < n; i++) norm[i] = (float)buf[i] * inv;
 
         float bands[NB];
         portENTER_CRITICAL(&s_mux); memcpy(bands, s_band, sizeof bands); portEXIT_CRITICAL(&s_mux);
+        const float half_n_inv = 2.0f / (float)n;
         for (int b = 0; b < NB; b++) {                      // Goertzel:每段一个频点的幅度
-            float s0, s1 = 0, s2 = 0;
-            for (int i = 0; i < n; i++) { s0 = buf[i] / 32768.0f + coeff[b] * s1 - s2; s2 = s1; s1 = s0; }
-            float mag = sqrtf(s1 * s1 + s2 * s2 - coeff[b] * s1 * s2) / (n * 0.5f);
+            float s0, s1 = 0, s2 = 0, c = coeff[b];
+            for (int i = 0; i < n; i++) { s0 = norm[i] + c * s1 - s2; s2 = s1; s1 = s0; }
+            float mag = sqrtf(fmaxf(0.0f, s1 * s1 + s2 * s2 - c * s1 * s2)) * half_n_inv;
             float v = mag * 11.0f; if (v > 1.0f) v = 1.0f;     // 放大灵敏度,起伏更明显
             float prev = bands[b];
             bands[b] = v > prev ? v : prev * 0.80f + v * 0.20f;  // 快上慢下 → 起伏感
         }
         capture_publish(generation, CAPTURE_READY, bands);
-        if (++logdiv >= 15) { logdiv = 0; ESP_LOGI("audio", "rms=%.0f", rms); }  // 拾音验证
     }
 }
 
@@ -175,12 +181,21 @@ static void audio_enter(lv_obj_t *parent) {
     audio_build(parent);
     // 采集任务拥有硬件,结束后释放任务栈;进退页面只发请求,不等待阻塞的 I2S read。
     portENTER_CRITICAL(&s_mux);
-    memset(s_band, 0, sizeof s_band); s_capture=CAPTURE_STARTING; s_run = true; s_generation++;
+    memset(s_band, 0, sizeof s_band); s_capture=CAPTURE_STARTING; s_run = true; s_visible = true; s_generation++;
+    bool create = !s_worker && !s_starting;
+    if (create) s_starting = true;
     portEXIT_CRITICAL(&s_mux);
-    s_visible = true;
-    if (!s_worker && xTaskCreate(audio_task, "audio", 4096, NULL, 5, &s_worker) != pdPASS) {
-        portENTER_CRITICAL(&s_mux); s_run = false; s_capture=CAPTURE_FAILED; portEXIT_CRITICAL(&s_mux);
-        ESP_LOGE("audio", "capture task allocation failed");
+#ifdef ESP_PLATFORM
+    bool created = !create || xTaskCreatePinnedToCore(audio_task, "audio", 4096, NULL, 4, &s_worker, 0) == pdPASS;
+#else
+    bool created = !create || xTaskCreate(audio_task, "audio", 4096, NULL, 5, &s_worker) == pdPASS;
+#endif
+    if (create) {
+        portENTER_CRITICAL(&s_mux);
+        s_starting = false;
+        if (!created) { s_run = false; s_capture = CAPTURE_FAILED; }
+        portEXIT_CRITICAL(&s_mux);
+        if (!created) ESP_LOGE("audio", "capture task allocation failed");
     }
     audio_notify();
     audio_tick();
@@ -229,7 +244,9 @@ static void audio_exit(void) {
 }
 
 static void audio_visibility(bool visible) {
+    portENTER_CRITICAL(&s_mux);
     s_visible = visible;
+    portEXIT_CRITICAL(&s_mux);
     audio_notify();
 }
 

@@ -75,11 +75,16 @@ static void circuit(const wfs_draw_t *d,const watchface_data_t *data,sport_time_
     for(int lane=0;lane<3;lane++){
         float radius=126-lane*21;wfs_point_t previous=track_point(radius,0);
         for(int segment=1;segment<=64;segment++){
-            float end=segment/64.0f;wfs_point_t next=track_point(radius,end);
-            wfs_bar(d,previous.x,previous.y,next.x,next.y,12,track[lane]);
-            if((segment-1)/64.0f<fraction[lane]){
-                wfs_point_t filled=track_point(radius,fminf(end,fraction[lane]));
-                wfs_bar(d,previous.x,previous.y,filled.x,filled.y,12,color[lane]);
+            float start=(segment-1)/64.0f,end=segment/64.0f;
+            wfs_point_t next=track_point(radius,end);
+            if(fraction[lane]>=end){
+                wfs_bar(d,previous.x,previous.y,next.x,next.y,12,color[lane]);
+            } else {
+                wfs_bar(d,previous.x,previous.y,next.x,next.y,12,track[lane]);
+                if(start<fraction[lane]){
+                    wfs_point_t filled=track_point(radius,fraction[lane]);
+                    wfs_bar(d,previous.x,previous.y,filled.x,filled.y,12,color[lane]);
+                }
             }
             previous=next;
         }

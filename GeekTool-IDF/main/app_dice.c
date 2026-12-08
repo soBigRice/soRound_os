@@ -76,6 +76,9 @@ static void draw_face(int i, int v, uint32_t col) {
 }
 
 static void coin_ring(lv_layer_t *layer, int x, int y, int r, int width, uint32_t color) {
+    const lv_area_t *clip = &layer->_clip_area;
+    int pad = r + width + 2;
+    if (x + pad < clip->x1 || x - pad > clip->x2 || y + pad < clip->y1 || y - pad > clip->y2) return;
     lv_draw_arc_dsc_t d; lv_draw_arc_dsc_init(&d);
     d.center = (lv_point_t){x, y}; d.radius = r; d.width = width;
     d.color = lv_color_hex(color); d.start_angle = 0; d.end_angle = 360;
@@ -83,18 +86,32 @@ static void coin_ring(lv_layer_t *layer, int x, int y, int r, int width, uint32_
 }
 
 static void coin_draw(lv_event_t *e) {
+    static bool s_rim_ready;
+    static float s_rim_cos[48], s_rim_sin[48];
+    if (!s_rim_ready) {
+        for (int i = 0; i < 48; ++i) {
+            float angle = i * (2 * COIN_PI / 48);
+            s_rim_cos[i] = cosf(angle);
+            s_rim_sin[i] = sinf(angle);
+        }
+        s_rim_ready = true;
+    }
     lv_layer_t *layer = lv_event_get_layer(e);
+    const lv_area_t *clip = &layer->_clip_area;
     lv_area_t a; lv_obj_get_coords(lv_event_get_target_obj(e), &a);
     int x = a.x1 + COIN_D / 2, y = a.y1 + COIN_D / 2;
     coin_ring(layer, x, y, 86, 5, 0x68686c);
     coin_ring(layer, x, y, 78, 1, 0x929296);
     // Engraved rim is one draw callback, rather than dozens of moving child objects.
+    lv_draw_line_dsc_t d; lv_draw_line_dsc_init(&d);
+    d.width = 1; d.color = lv_color_hex(0xc8c8cc);
     for (int i = 0; i < 48; ++i) {
-        float angle = i * (2 * COIN_PI / 48);
-        lv_draw_line_dsc_t d; lv_draw_line_dsc_init(&d);
-        d.p1 = (lv_point_precise_t){x + cosf(angle) * 82, y + sinf(angle) * 82};
-        d.p2 = (lv_point_precise_t){x + cosf(angle) * 85, y + sinf(angle) * 85};
-        d.width = 1; d.color = lv_color_hex(0xc8c8cc);
+        float x1 = x + s_rim_cos[i] * 82, y1 = y + s_rim_sin[i] * 82;
+        float x2 = x + s_rim_cos[i] * 85, y2 = y + s_rim_sin[i] * 85;
+        if (fmaxf(x1, x2) + 2 < clip->x1 || fminf(x1, x2) - 2 > clip->x2 ||
+            fmaxf(y1, y2) + 2 < clip->y1 || fminf(y1, y2) - 2 > clip->y2) continue;
+        d.p1 = (lv_point_precise_t){x1, y1};
+        d.p2 = (lv_point_precise_t){x2, y2};
         lv_draw_line(layer, &d);
     }
 }
@@ -104,7 +121,7 @@ static void coin_face(int side) {
     const char *mark = settings_lang() ? (side ? "正" : "反") : (side ? "H" : "T");
     ui_text(g_coinlbl, mark);
     ui_text(g_coin_name, side ? "HEADS" : "TAILS");
-    lv_obj_set_style_text_color(g_coinlbl, lv_color_hex(side ? COL_TXT : COL_RED), 0);
+    ui_text_color(g_coinlbl, side ? COL_TXT : COL_RED);
 }
 
 static const char *coin_hint(void) {
@@ -217,7 +234,7 @@ static void render(void) {
     for (int i = 0; i < N; i++) { draw_face(i, s_val[i], col); sum += s_val[i]; }
     char b[16]; snprintf(b, sizeof b, "%d", sum);
     ui_text(g_sum, b);
-    lv_obj_set_style_text_color(g_sum, lv_color_hex(same ? COL_RED : COL_TXT2), 0);
+    ui_text_color(g_sum, same ? COL_RED : COL_TXT2);
     ui_text(g_hint, same ? tr(S_DICE_DOUBLE) : "");
 }
 
@@ -297,12 +314,10 @@ static void open_settings(lv_event_t *e) {
     s_have_last = false;
     lv_obj_clean(g_set);
 
+    // 系统顶栏已由 launcher_set_title 显示模式标题，隐藏占位子节点避免重叠并保持子索引兼容。
     lv_obj_t *title = lv_label_create(g_set);
-    lv_obj_set_style_text_font(title, UI_FONT_M, 0);
-    lv_obj_set_style_text_color(title, lv_color_hex(COL_TXT2), 0);
-    lv_obj_set_style_text_letter_space(title, 3, 0);
-    lv_label_set_text(title, tr(S_DICE_MODE));
-    lv_obj_align(title, LV_ALIGN_TOP_MID, 0, 66);
+    lv_label_set_text(title, "");
+    ui_obj_set_hidden(title, true);
 
     lv_obj_t *list = lv_obj_create(g_set);
     lv_obj_remove_style_all(list);
@@ -464,10 +479,11 @@ const app_t app_dice = { "dice", COL_TXT, dice_enter, dice_tick, dice_exit, dice
 
 // 拍摄用RAM视图；不触发真实操作。/ RAM-only filming adapter; no real actions.
 static int demo_dice_previous_values[3];
-static void demo_dice_enter(lv_obj_t *parent,unsigned variant){for(unsigned i=0;i<3;++i)demo_dice_previous_values[i]=s_val[i];dice_enter(parent);s_mode=(int)variant;s_val[0]=1;s_val[1]=3;s_val[2]=5;if(s_mode==M_COIN)s_val[0]=0;build_stage();render();launcher_set_title(s_mode==M_COIN?tr(S_COIN):tr_app_name("dice"));}
+static unsigned demo_dice_last_step;
+static void demo_dice_enter(lv_obj_t *parent,unsigned variant){for(unsigned i=0;i<3;++i)demo_dice_previous_values[i]=s_val[i];demo_dice_last_step=UINT32_MAX;dice_enter(parent);s_mode=(int)variant;s_val[0]=1;s_val[1]=3;s_val[2]=5;if(s_mode==M_COIN)s_val[0]=0;build_stage();render();launcher_set_title(s_mode==M_COIN?tr(S_COIN):tr_app_name("dice"));}
 static void demo_dice_frame(uint32_t elapsed) {
     if(s_mode==M_COIN){float t=(elapsed%2400)/2400.0f;float face=cosf(t*6*COIN_PI);coin_face(face<0);coin_pose((int)(COIN_LIFT*sinf(t*COIN_PI)),(int)(fmaxf(.06f,fabsf(face))*256),0);}
-    else{unsigned step=elapsed<1600?elapsed/140:12;for(int i=0;i<=s_mode;++i)s_val[i]=1+(step+(unsigned)i*2)%6;render();}
+    else{unsigned step=elapsed<1600?elapsed/140:12;if(step!=demo_dice_last_step){demo_dice_last_step=step;for(int i=0;i<=s_mode;++i)s_val[i]=1+(step+(unsigned)i*2)%6;render();}}
 }
 static void demo_dice_exit(void){dice_exit();for(unsigned i=0;i<3;++i)s_val[i]=demo_dice_previous_values[i];}
 const demo_page_t demo_dice={.count=4,.enter=demo_dice_enter,.frame=demo_dice_frame,.exit=demo_dice_exit};

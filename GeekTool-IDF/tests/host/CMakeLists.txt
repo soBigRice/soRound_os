@@ -126,6 +126,7 @@ target_include_directories(startup_flow_tests PRIVATE ../startup_flow/stubs ../s
 target_link_libraries(startup_flow_tests PRIVATE lvgl m)
 target_sources(startup_flow_tests PRIVATE ../../main/font_stocks.c ../../main/font_stocks_cjk.c ../../main/font_stocks_cjk_22.c)
 target_sources(startup_flow_tests PRIVATE ../../main/font_mimi.c ../../main/app_mimi.c ../../main/mimi_pet.c ../../main/mimi_motion.c)
+target_sources(startup_flow_tests PRIVATE ../../main/app_vehicle.c ../../main/vehicle_dial.c)
 target_compile_options(startup_flow_tests PRIVATE -Wall -Wextra -Werror -Wno-unused-variable -Wno-unused-parameter -Wno-missing-field-initializers)
 add_test(NAME startup_complete_flow COMMAND startup_flow_tests 0 0)
 add_test(NAME startup_image_face_flow COMMAND startup_flow_tests 14 1)
@@ -281,3 +282,12 @@ target_include_directories(demo_native_views_tests PRIVATE ../../../scripts/site
 target_link_libraries(demo_native_views_tests PRIVATE lvgl m)
 target_compile_options(demo_native_views_tests PRIVATE -UNDEBUG -Wall -Wextra -Werror -Wno-unused-parameter -Wno-missing-field-initializers)
 add_test(NAME filming_demo_native_tool_views COMMAND demo_native_views_tests)
+
+add_executable(vehicle_instruments_tests vehicle_instruments_tests.c ../../main/vehicle_dial.c
+               ../../main/tools_ui.c ../../main/font_tools.c ../../main/font_watchface_studio.c
+               ../../main/i18n.c ../../main/font_cn16.c ../../main/font_location_24.c)
+target_include_directories(vehicle_instruments_tests PRIVATE stubs ../../main)
+target_link_libraries(vehicle_instruments_tests PRIVATE lvgl m)
+target_compile_options(vehicle_instruments_tests PRIVATE -UNDEBUG -Wall -Wextra -Werror)
+add_test(NAME vehicle_instruments_native_ui COMMAND vehicle_instruments_tests)
+set_tests_properties(vehicle_instruments_native_ui PROPERTIES TIMEOUT 30)

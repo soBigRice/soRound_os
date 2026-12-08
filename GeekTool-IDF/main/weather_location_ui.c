@@ -45,7 +45,8 @@ static void update_path(void) {
     launcher_set_title(names[stage]);
 }
 static void roller_changed(lv_event_t *e) {
-    (void)e; unsigned selected=lv_roller_get_selected(roller);
+    (void)e; if(!root || !roller) return;
+    unsigned selected=lv_roller_get_selected(roller);
     if(selected<option_count) trail[stage]=options[selected];
     update_path();
 }
@@ -70,20 +71,28 @@ static void load_stage(void) {
     lv_label_set_text(lv_obj_get_child(confirm,0),word(stage==2?"确认地址":"下一步",stage==2?"Confirm":"Next"));
 }
 static void commit(uint16_t index) {
+    if(!root) return;
     if(on_select && on_select(index)) {
-        // Retire after the input event; no deletion of the active event target.
-        lv_obj_delete_async(root); root=common=picker=roller=path=confirm=NULL;
+        // 立即隐藏并禁点，避免异步删除前二次点击触发空指针解引用。
+        // Hide and disable hits immediately so a rapid second tap before async deletion cannot dereference NULL pointers.
+        lv_obj_t *old=root;
+        root=common=picker=roller=path=confirm=common_caption=NULL;
+        on_select=NULL;
+        ui_obj_set_hidden(old,true);
+        ui_obj_set_clickable(old,false);
+        lv_obj_delete_async(old);
     } else lv_label_set_text(ui_obj_is_hidden(picker)?common_caption:path,word("保存失败，请重试","Save failed. Try again."));
 }
 static void next(lv_event_t *e) {
     (void)e;
-    if(!trail[stage]) return;
+    if(!root || !trail[stage]) return;
     if(stage<2 && wx_location_children(trail[stage],NULL,0)) {++stage;load_stage();}
     else commit(trail[stage]);
 }
-static void quick(lv_event_t *e) {commit((uint16_t)(uintptr_t)lv_event_get_user_data(e));}
+static void quick(lv_event_t *e) {if(!root)return;commit((uint16_t)(uintptr_t)lv_event_get_user_data(e));}
 static void other(lv_event_t *e) {
-    (void)e; ui_obj_set_hidden(common,true); ui_obj_set_hidden(picker,false); stage=0; load_stage();
+    (void)e; if(!root) return;
+    ui_obj_set_hidden(common,true); ui_obj_set_hidden(picker,false); stage=0; load_stage();
 }
 void weather_location_ui_open(lv_obj_t *parent,bool (*select)(uint16_t)) {
     weather_location_ui_close(); on_select=select;
@@ -139,6 +148,6 @@ bool weather_location_ui_back(void) {
 }
 void weather_location_ui_close(void) {
     if(root) lv_obj_delete(root);
-    root=common=picker=roller=path=confirm=NULL;on_select=NULL;
+    root=common=picker=roller=path=confirm=common_caption=NULL;on_select=NULL;
 }
 bool weather_location_ui_visible(void) {return root!=NULL;}

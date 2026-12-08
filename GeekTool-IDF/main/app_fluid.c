@@ -85,6 +85,21 @@ static inline void mark_dirty(int x1, int y1, int x2, int y2) {
     }
 }
 
+static void draw_disc_in_dirty(int cx, int cy, int r, uint16_t c) {
+    for (int dy = -r; dy <= r; dy++) {
+        int y = cy + dy;
+        const lv_area_t *a = &g_dirty[y / BAND_H];
+        if (a->x1 > a->x2 || y < a->y1 || y > a->y2) continue;
+        int w = g_span[r][dy + r];
+        int x1 = cx - w, x2 = cx + w;
+        if (x1 < a->x1) x1 = a->x1;
+        if (x2 > a->x2) x2 = a->x2;
+        if (x1 > x2) continue;
+        uint16_t *p = g_buf + y * BW + x1;
+        for (int i = 0; i <= x2 - x1; i++) p[i] = c;
+    }
+}
+
 static void draw_disc(int cx, int cy, int r, uint16_t c) {
     for (int dy = -r; dy <= r; dy++) {
         int w = g_span[r][dy + r];
@@ -134,12 +149,17 @@ static void fluid_frame(lv_timer_t *t) {
         for (int it = 0; it < ITERS; it++) {
             memset(g_head, 0xFF, HW * HW * sizeof(int16_t));        // 重建空间哈希
             for (int i = 0; i < NPART; i++) {
-                int c = (int)(g_p[i].y / HCELL) * HW + (int)(g_p[i].x / HCELL);
+                int cx = (int)(g_p[i].x / HCELL), cy = (int)(g_p[i].y / HCELL);
+                if (cx < 0) cx = 0; else if (cx >= HW) cx = HW - 1;
+                if (cy < 0) cy = 0; else if (cy >= HW) cy = HW - 1;
+                int c = cy * HW + cx;
                 g_next[i] = g_head[c]; g_head[c] = i;
             }
             for (int i = 0; i < NPART; i++) {                       // 粒-粒位置式分离(只解 j>i,免重复)
                 part_t *a = &g_p[i];
                 int cx = (int)(a->x / HCELL), cy = (int)(a->y / HCELL);
+                if (cx < 0) cx = 0; else if (cx >= HW) cx = HW - 1;
+                if (cy < 0) cy = 0; else if (cy >= HW) cy = HW - 1;
                 for (int ny = cy - 1; ny <= cy + 1; ny++)
                     for (int nx = cx - 1; nx <= cx + 1; nx++) {
                         if ((unsigned)nx >= HW || (unsigned)ny >= HW) continue;
@@ -185,12 +205,20 @@ static void fluid_frame(lv_timer_t *t) {
         }
 
     if (g_dx2 >= g_dx1) {                                           // 有粒子动过才推屏
-        int rx1 = g_dx1, ry1 = g_dy1, rx2 = g_dx2, ry2 = g_dy2;     // 移动粒子边界(用来查找需要修补的静止粒子)
-        int ex1 = rx1 - 2 * R_MAX, ey1 = ry1 - 2 * R_MAX, ex2 = rx2 + 2 * R_MAX, ey2 = ry2 + 2 * R_MAX;
-        for (int i = 0; i < NPART; i++) {                           // 修补:与流动带重叠的静止粒子被擦掉一角 → 重画补回
+        // 修补:仅当静止粒子落入某条脏带时重画到画布,不扩大脏带边界(脏带外像素本就完好)。
+        for (int i = 0; i < NPART; i++) {
             part_t *p = &g_p[i];
-            if (!p->mv && p->ix >= ex1 && p->ix <= ex2 && p->iy >= ey1 && p->iy <= ey2)
-                draw_disc(p->ix, p->iy, p->r, g_lut[p->col]);
+            if (p->mv) continue;
+            int b1 = (p->iy - p->r) / BAND_H, b2 = (p->iy + p->r) / BAND_H;
+            if (b1 < 0) b1 = 0;
+            if (b2 >= DIRTY_BANDS) b2 = DIRTY_BANDS - 1;
+            bool touched = false;
+            for (int b = b1; b <= b2; b++) {
+                const lv_area_t *a = &g_dirty[b];
+                if (a->x1 <= a->x2 && p->ix + p->r >= a->x1 && p->ix - p->r <= a->x2 &&
+                    p->iy + p->r >= a->y1 && p->iy - p->r <= a->y2) { touched = true; break; }
+            }
+            if (touched) draw_disc_in_dirty(p->ix, p->iy, p->r, g_lut[p->col]);
         }
         lv_area_t oc;
         lv_obj_get_coords(g_canvas, &oc);
@@ -209,7 +237,7 @@ static void fluid_frame(lv_timer_t *t) {
     if (g_calm >= 693000) {
         g_asleep = true; g_ltx = tx; g_lty = ty;
         for (int i = 0; i < NPART; i++) { g_p[i].px = g_p[i].x; g_p[i].py = g_p[i].y; }
-        lv_timer_set_period(g_timer, 33);
+        lv_timer_set_period(g_timer, 100);
         pm_hold(false);
     }
 }
@@ -234,6 +262,10 @@ static void particle_enter(lv_obj_t *parent) {
     g_lut[0] = lv_color_to_u16(lv_color_black());
     g_lut[1] = lv_color_to_u16(lv_color_hex(COL_TXT));
     g_lut[2] = lv_color_to_u16(lv_color_hex(COL_RED));
+#ifdef ESP_PLATFORM
+    // 面板采用 RGB565_SWAPPED,预交换调色板避免 LVGL 逐像素换序。
+    for (int i = 0; i < 3; i++) g_lut[i] = (uint16_t)((g_lut[i] >> 8) | (g_lut[i] << 8));
+#endif
 
     for (int r = R_MIN; r <= R_MAX; r++)        // 预计算圆盘行宽表(渲染零 sqrt)
         for (int dy = -r; dy <= r; dy++)
@@ -251,7 +283,11 @@ static void particle_enter(lv_obj_t *parent) {
     }
 
     g_canvas = lv_canvas_create(parent);
+#ifdef ESP_PLATFORM
+    lv_canvas_set_buffer(g_canvas, g_buf, BW, BW, LV_COLOR_FORMAT_RGB565_SWAPPED);
+#else
     lv_canvas_set_buffer(g_canvas, g_buf, BW, BW, LV_COLOR_FORMAT_RGB565);
+#endif
     lv_obj_set_pos(g_canvas, OFF, OFF);
     lv_obj_add_flag(g_canvas, LV_OBJ_FLAG_EVENT_BUBBLE);          // 右滑返回手势照常冒泡
     lv_obj_add_event_cb(g_canvas, buf_deleted, LV_EVENT_DELETE, g_buf);
@@ -270,6 +306,7 @@ static void particle_enter(lv_obj_t *parent) {
     g_asleep = false; g_calm = 0; g_ltx = g_lty = 0;
     g_last_us = esp_timer_get_time(); g_remainder = 0;
     g_timer = lv_timer_create(fluid_frame, 20, NULL);             // 50Hz 渲染,固定时间物理步进
+    if (!g_timer && g_pm) { pm_hold(false); esp_pm_lock_delete(g_pm); g_pm = NULL; }
 }
 
 static void stop_simulation(void) {
@@ -294,8 +331,10 @@ static void fluid_enter(lv_obj_t *parent) {
     s_demo_fluid=false;
     particle_enter(parent);
     if (!g_timer) {
-        g_hint = lv_label_create(parent);
-        lv_obj_set_style_text_font(g_hint, UI_FONT_M, 0);
+        if (!g_hint) {
+            g_hint = lv_label_create(parent);
+            lv_obj_set_style_text_font(g_hint, UI_FONT_M, 0);
+        }
         lv_label_set_text(g_hint, settings_lang() ? "内存不足" : "Not enough memory");
     }
     if (g_hint) lv_obj_align(g_hint, LV_ALIGN_TOP_MID, 0, 146);

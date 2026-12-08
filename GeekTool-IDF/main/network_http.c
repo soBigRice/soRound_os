@@ -34,8 +34,8 @@ network_http_result_t network_http_get(const char *tag,const esp_http_client_con
     for(int attempt=1;attempt<=2;++attempt) {
         r=(network_http_result_t){.stage=NET_HTTP_INIT,.error=ESP_ERR_NO_MEM,.attempt=attempt};
         body[0]=0;
-        if(!still_active(active,user)){r.stage=NET_HTTP_CANCELED;return r;}
-        if(!wifi_service_ready()){r.stage=NET_HTTP_OFFLINE;return r;}
+        if(!still_active(active,user)){r.stage=NET_HTTP_CANCELED;r.error=ESP_OK;return r;}
+        if(!wifi_service_ready()){r.stage=NET_HTTP_OFFLINE;r.error=ESP_OK;return r;}
         esp_http_client_handle_t client=esp_http_client_init(config);
         if(!client){ESP_LOGW(tag,"HTTP client allocation failed");break;}
         bool opened=false;
@@ -48,7 +48,7 @@ network_http_result_t network_http_get(const char *tag,const esp_http_client_con
         r.stage=NET_HTTP_CONNECT;r.error=esp_http_client_open(client,0);
         if(r.error!=ESP_OK)goto done;
         opened=true;
-        if(!still_active(active,user)){r.stage=NET_HTTP_CANCELED;goto done;}
+        if(!still_active(active,user)){r.stage=NET_HTTP_CANCELED;r.error=ESP_OK;goto done;}
         r.stage=NET_HTTP_TIMEOUT;r.error=ESP_ERR_TIMEOUT;
         if(!timeout(client,deadline,config->timeout_ms))goto done;
         int64_t size=esp_http_client_fetch_headers(client);
@@ -58,9 +58,9 @@ network_http_result_t network_http_get(const char *tag,const esp_http_client_con
         r.stage=NET_HTTP_STATUS;
         if(r.status!=200)goto done;
         r.stage=NET_HTTP_SIZE;
-        if(size>=(int64_t)capacity)goto done;
+        if(size>=(int64_t)(capacity-1))goto done;
         while(r.bytes<capacity-1) {
-            if(!still_active(active,user)){r.stage=NET_HTTP_CANCELED;goto done;}
+            if(!still_active(active,user)){r.stage=NET_HTTP_CANCELED;r.error=ESP_OK;goto done;}
             r.stage=NET_HTTP_TIMEOUT;r.error=ESP_ERR_TIMEOUT;
             if(!timeout(client,deadline,config->timeout_ms))goto done;
             size_t left=capacity-1-r.bytes;
@@ -73,7 +73,7 @@ network_http_result_t network_http_get(const char *tag,const esp_http_client_con
             r.bytes+=(size_t)n;
         }
         body[r.bytes]=0;
-        if(!still_active(active,user)){r.stage=NET_HTTP_CANCELED;goto done;}
+        if(!still_active(active,user)){r.stage=NET_HTTP_CANCELED;r.error=ESP_OK;goto done;}
         r.stage=NET_HTTP_TIMEOUT;r.error=ESP_ERR_TIMEOUT;
         if(esp_timer_get_time()>=deadline)goto done;
         r.stage=r.bytes>=capacity-1?NET_HTTP_SIZE:NET_HTTP_INCOMPLETE;r.error=ESP_FAIL;

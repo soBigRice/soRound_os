@@ -19,6 +19,9 @@
 #include "settings.h"
 #include "rtc.h"
 #include "audio_bus.h"
+#ifdef ESP_PLATFORM
+#include "resource_store.h"
+#endif
 #include "img_store.h"
 #include "imu.h"
 #include "identity_ui.h"
@@ -57,7 +60,15 @@ void app_main(void) {
     esp_reset_reason_t rr = esp_reset_reason();
     ESP_LOGW(TAG, "last reset: %s", (unsigned)rr < sizeof(RRS) / sizeof(RRS[0]) ? RRS[rr] : "unknown");
 
-    ESP_ERROR_CHECK(nvs_flash_init());
+    esp_err_t nvs_err = nvs_flash_init();
+#ifdef ESP_PLATFORM
+    if (nvs_err == ESP_ERR_NVS_NO_FREE_PAGES || nvs_err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
+        ESP_LOGW(TAG, "NVS init returned %s; erasing NVS partition", esp_err_to_name(nvs_err));
+        ESP_ERROR_CHECK(nvs_flash_erase());
+        nvs_err = nvs_flash_init();
+    }
+#endif
+    ESP_ERROR_CHECK(nvs_err);
     setenv("TZ", "CST-8", 1); tzset();           // 中国时区,供表盘 localtime 用
 
     // 省电:动态调频(空闲 240→80MHz)+ 自动 light sleep(需 sdkconfig 开 TICKLESS_IDLE)。
@@ -68,6 +79,9 @@ void app_main(void) {
     esp_pm_configure(&pm);
 
     audio_bus_init();
+#ifdef ESP_PLATFORM
+    resource_store_init();
+#endif
     s_i2c_bus = init_i2c();
     imu_init();                     // 锁外预热传感器;稳定期由读取端检查,不阻塞 UI
     rtc_begin();

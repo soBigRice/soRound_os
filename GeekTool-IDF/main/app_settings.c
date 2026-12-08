@@ -1,6 +1,7 @@
 #include "demo_mode.h"
 // One setting per detail. The list scrolls; adjustment screens stay centered on the round display.
 #include "control_ui.h"
+#include "ui_update.h"
 #include "settings.h"
 #include "watchface.h"
 #include "watchface_picker.h"
@@ -14,7 +15,7 @@
 
 enum { SETTINGS_HOME, SETTINGS_BRIGHTNESS, SETTINGS_FACE, SETTINGS_AOD,
        SETTINGS_VOLUME, SETTINGS_MUTE, SETTINGS_LANG, SETTINGS_ABOUT, SETTINGS_DEMO, SETTINGS_COUNT };
-static lv_obj_t *s_parent,*s_panel,*s_value,*s_slider,*s_aod,*s_mute;
+static lv_obj_t *s_parent,*s_panel,*s_value,*s_slider,*s_aod,*s_mute,*s_toggle_state,*s_toggle_desc;
 static watchface_picker_t s_face_picker;
 static lv_obj_t *s_home_list,*s_scroll,*s_body;
 static int32_t s_scroll_y[SETTINGS_COUNT];
@@ -97,7 +98,9 @@ static void scroll_draw(lv_event_t *event) {
     int32_t y=lv_obj_get_scroll_y(s_scroll),total=y+lv_obj_get_scroll_bottom(s_scroll);
     if(total<=0)return;
     lv_obj_t *obj=lv_event_get_target_obj(event);lv_area_t area;lv_obj_get_coords(obj,&area);
-    settings_ink_t ink={obj,lv_event_get_layer(event),area.x1,area.y1};
+    lv_layer_t *layer=lv_event_get_layer(event);
+    if(layer->_clip_area.x2<area.x1+360)return;
+    settings_ink_t ink={obj,layer,area.x1,area.y1};
     int height=lv_obj_get_height(s_scroll),thumb=100*height/(height+total);
     int start=310+(100-thumb)*LV_CLAMP(0,y,total)/total;
     home_arc(&ink,233,233,209,310,410,0x252d31);
@@ -137,7 +140,7 @@ static void home_row(int page,const char *name,const char *detail) {
     control_label(row,name,&font_location_24,52,10,206,CONTROL_WHITE);
     control_label(row,detail,control_small_font(),52,46,206,0x8b9398);
     home_icon(row,-1,261,29);
-    if(page!=SETTINGS_ABOUT) {
+    if(page!=SETTINGS_DEMO) {
         lv_obj_t *line=control_surface(row,52,87,220,1);
         ui_obj_set_clickable(line,false);lv_obj_set_style_bg_opa(line,LV_OPA_COVER,0);
         lv_obj_set_style_bg_color(line,lv_color_hex(0x202629),0);
@@ -146,7 +149,7 @@ static void home_row(int page,const char *name,const char *detail) {
 
 static void update_number(void) {
     char b[12];int value=s_page==SETTINGS_BRIGHTNESS?settings_brightness()*100/255:settings_volume();
-    snprintf(b,sizeof b,"%d%%",value);lv_label_set_text(s_value,b);
+    snprintf(b,sizeof b,"%d%%",value);ui_text(s_value,b);
 }
 static void slider_changed(lv_event_t *e) {
     int v=lv_slider_get_value(lv_event_get_target_obj(e));
@@ -158,9 +161,13 @@ static void save(lv_event_t *e) {(void)e;settings_save();}
 static void blip(lv_event_t *e) {(void)e;audio_out_blip();}
 static void toggle(lv_event_t *e) {
     bool on=lv_obj_has_state(lv_event_get_target_obj(e),LV_STATE_CHECKED);
-    if(s_page==SETTINGS_AOD)settings_set_idle_mode(on?IDLE_AOD:IDLE_OFF);
+    bool aod=(s_page==SETTINGS_AOD);
+    if(aod)settings_set_idle_mode(on?IDLE_AOD:IDLE_OFF);
     else settings_set_silent(on);
-    settings_save();queue_rebuild();
+    settings_save();
+    if(s_toggle_state)ui_text(s_toggle_state,tr(on?S_ON:S_OFF));
+    if(aod && s_toggle_desc)ui_text(s_toggle_desc,word(on?"空闲时保持亮屏":"空闲后自动熄屏",
+                                                       on?"Dim while idle":"Turn off when idle"));
 }
 static void pick_lang(lv_event_t *e) {
     settings_set_lang((uint8_t)(uintptr_t)lv_event_get_user_data(e));settings_save();queue_rebuild();
@@ -172,7 +179,7 @@ static void rebuild(void *arg) {
     if(s_audio_ready && s_page!=SETTINGS_VOLUME){audio_out_deinit();s_audio_ready=false;}
     watchface_picker_unmount(&s_face_picker);
     if(s_panel)lv_obj_delete(s_panel);
-    s_value=s_slider=s_aod=s_mute=NULL;s_panel=control_surface(s_parent,0,0,466,466);
+    s_value=s_slider=s_aod=s_mute=s_toggle_state=s_toggle_desc=NULL;s_panel=control_surface(s_parent,0,0,466,466);
     if(s_page==SETTINGS_HOME) {
         launcher_set_title(tr_app_name("settings"));
         scroll_view();s_home_list=s_scroll;
@@ -204,7 +211,7 @@ static void rebuild(void *arg) {
     } else if(s_page==SETTINGS_AOD || s_page==SETTINGS_MUTE) {
         bool aod=s_page==SETTINGS_AOD,on=aod?settings_idle_mode()==IDLE_AOD:settings_silent();
         launcher_set_title(word(aod?"常显":"静音",aod?"Always-on":"Silent"));
-        center_text(tr(on?S_ON:S_OFF),138,278,CONTROL_WHITE,&font_location_24);
+        s_toggle_state=center_text(tr(on?S_ON:S_OFF),138,278,CONTROL_WHITE,&font_location_24);
         lv_obj_t *sw=lv_switch_create(s_panel);lv_obj_set_size(sw,90,52);lv_obj_set_pos(sw,188,207);
         lv_obj_set_style_bg_color(sw,lv_color_hex(CONTROL_LINE),LV_PART_MAIN);
         lv_obj_set_style_bg_color(sw,lv_color_hex(COL_RED),LV_PART_INDICATOR|LV_STATE_CHECKED);
@@ -213,7 +220,7 @@ static void rebuild(void *arg) {
         if(on)lv_obj_add_state(sw,LV_STATE_CHECKED);
         lv_obj_add_event_cb(sw,toggle,LV_EVENT_VALUE_CHANGED,NULL);
         if(aod)s_aod=sw;else s_mute=sw;
-        center_text(word(aod?(on?"空闲时保持亮屏":"空闲后自动熄屏"):"提示音与铃声",
+        s_toggle_desc=center_text(word(aod?(on?"空闲时保持亮屏":"空闲后自动熄屏"):"提示音与铃声",
                          aod?(on?"Dim while idle":"Turn off when idle"):"Alarms and beeps"),300,278,CONTROL_GRAY,control_small_font());
     } else if(s_page==SETTINGS_FACE) {
         launcher_set_title(word("表盘","Watch face"));
@@ -260,12 +267,19 @@ static void settings_enter(lv_obj_t *parent) {
 static void settings_exit(void) {
     watchface_picker_unmount(&s_face_picker);
     lv_async_call_cancel(rebuild,NULL);if(s_audio_ready)audio_out_deinit();
-    s_parent=s_panel=s_value=s_slider=s_aod=s_mute=s_home_list=s_scroll=s_body=NULL;
+    s_parent=s_panel=s_value=s_slider=s_aod=s_mute=s_toggle_state=s_toggle_desc=s_home_list=s_scroll=s_body=NULL;
     for(unsigned i=0;i<sizeof s_scroll_y/sizeof s_scroll_y[0];++i)s_scroll_y[i]=0;
     s_audio_ready=false;
 }
+static void settings_visibility(bool visible) {
+    if(!visible) {
+        if(s_audio_ready){audio_out_deinit();s_audio_ready=false;}
+    } else if(s_page==SETTINGS_VOLUME && !s_audio_ready) {
+        audio_out_init();s_audio_ready=true;
+    }
+}
 static void settings_tick(void) {if(s_page==SETTINGS_FACE)watchface_picker_refresh(&s_face_picker);}
-const app_t app_settings={.name="settings",.color=COL_TXT,.enter=settings_enter,.tick=settings_tick,.exit=settings_exit,.back=settings_back,.tick_period_ms=1000};
+const app_t app_settings={.name="settings",.color=COL_TXT,.enter=settings_enter,.tick=settings_tick,.exit=settings_exit,.back=settings_back,.tick_period_ms=1000,.visibility=settings_visibility};
 
 // 拍摄用RAM视图；不触发真实操作。/ RAM-only filming adapter; no real actions.
 static void demo_settings_enter(lv_obj_t *parent,unsigned variant) {

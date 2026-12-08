@@ -7,10 +7,31 @@
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#ifdef ESP_PLATFORM
+#include "freertos/semphr.h"
+#include "esp_heap_caps.h"
+#endif
 #include <stdlib.h>
 #include <stdio.h>
 #include <time.h>
 static portMUX_TYPE s_lock=portMUX_INITIALIZER_UNLOCKED;
+#ifdef ESP_PLATFORM
+static StaticSemaphore_t s_res_buf;
+static SemaphoreHandle_t s_res_mux;
+static inline void res_lock(void) {
+    if(!s_res_mux) {
+        SemaphoreHandle_t m=xSemaphoreCreateMutexStatic(&s_res_buf);
+        portENTER_CRITICAL(&s_lock);
+        if(!s_res_mux)s_res_mux=m;
+        portEXIT_CRITICAL(&s_lock);
+    }
+    xSemaphoreTake(s_res_mux,portMAX_DELAY);
+}
+static inline void res_unlock(void){xSemaphoreGive(s_res_mux);}
+#else
+static inline void res_lock(void){portENTER_CRITICAL(&s_lock);}
+static inline void res_unlock(void){portEXIT_CRITICAL(&s_lock);}
+#endif
 static bool s_alive;
 static uint32_t s_generation,s_request;
 static unsigned s_sign;
@@ -25,7 +46,14 @@ static void fetch(void *arg) {
     snprintf(url,sizeof url,"https://v2.xxapi.cn/api/horoscope?type=%s&time=today&date=%04d%02d%02d",ZODIAC_KEYS[sign],day.tm_year+1900,day.tm_mon+1,day.tm_mday);
     esp_http_client_config_t cfg={.url=url,.crt_bundle_attach=esp_crt_bundle_attach,.timeout_ms=6000,
         .buffer_size=1024,.buffer_size_tx=512,.disable_auto_redirect=true};
+#ifdef ESP_PLATFORM
+    char *body=heap_caps_malloc(ZODIAC_HTTP_BYTES,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
+    if(!body)body=malloc(ZODIAC_HTTP_BYTES);
+    zodiac_data_t *result=heap_caps_calloc(1,sizeof *result,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
+    if(!result)result=calloc(1,sizeof *result);
+#else
     char *body=malloc(ZODIAC_HTTP_BYTES);zodiac_data_t *result=calloc(1,sizeof *result);
+#endif
     bool valid=false;network_http_result_t fetched={.stage=NET_HTTP_INIT};
     zodiac_failure_t failure={.reason=ZODIAC_ERROR_MEMORY,
         .requested_day=(day.tm_year+1900)*10000+(day.tm_mon+1)*100+day.tm_mday};
@@ -56,29 +84,54 @@ static void fetch(void *arg) {
         ZODIAC_KEYS[sign],failure.requested_day,failure.response_date,(int)failure.reason,(int)fetched.stage,
         fetched.status,esp_err_to_name(fetched.error),fetched.tls_code,fetched.tls_flags,(unsigned)fetched.bytes);
     free(body);
-    portENTER_CRITICAL(&s_lock);if(generation==s_generation){if(valid)s_result=*result;s_failure=failure;s_state=valid?ZODIAC_READY:ZODIAC_FAILED;}
-    s_alive=false;portEXIT_CRITICAL(&s_lock);free(result);
+    res_lock();
+    portENTER_CRITICAL(&s_lock);
+    bool match=generation==s_generation;
+    portEXIT_CRITICAL(&s_lock);
+    if(match){if(valid)s_result=*result;s_failure=failure;}
+    portENTER_CRITICAL(&s_lock);
+    if(generation==s_generation)s_state=valid?ZODIAC_READY:ZODIAC_FAILED;
+    s_alive=false;
+    portEXIT_CRITICAL(&s_lock);
+    res_unlock();
+    free(result);
     ESP_LOGI("zodiac","fetch %s sign=%s requested=%08d response=%s http=%d bytes=%u",
         valid?"ready":"failed",ZODIAC_KEYS[sign],failure.requested_day,failure.response_date,fetched.status,(unsigned)fetched.bytes);vTaskDelete(NULL);
 }
 zodiac_state_t zodiac_fetch_begin(unsigned sign,uint32_t *token) {
     if(!token||sign>=ZODIAC_COUNT)return ZODIAC_FAILED;
     if(!wifi_service_ready())return ZODIAC_OFFLINE;
-    portENTER_CRITICAL(&s_lock);if(s_alive){portEXIT_CRITICAL(&s_lock);return ZODIAC_BUSY;}
+    res_lock();
+    portENTER_CRITICAL(&s_lock);
+    if(s_alive){portEXIT_CRITICAL(&s_lock);res_unlock();return ZODIAC_BUSY;}
     *token=++s_generation;s_request=s_generation;s_sign=sign;s_state=ZODIAC_LOADING;s_alive=true;
-    s_failure=(zodiac_failure_t){0};portEXIT_CRITICAL(&s_lock);
-    if(xTaskCreate(fetch,"zodiac",8192,NULL,5,NULL)!=pdPASS){portENTER_CRITICAL(&s_lock);s_alive=false;s_state=ZODIAC_FAILED;s_failure.reason=ZODIAC_ERROR_MEMORY;portEXIT_CRITICAL(&s_lock);return ZODIAC_FAILED;}
+    portEXIT_CRITICAL(&s_lock);
+    s_failure=(zodiac_failure_t){0};
+    res_unlock();
+#ifdef ESP_PLATFORM
+    if(xTaskCreatePinnedToCore(fetch,"zodiac",8192,NULL,2,NULL,0)!=pdPASS){
+#else
+    if(xTaskCreate(fetch,"zodiac",8192,NULL,5,NULL)!=pdPASS){
+#endif
+        res_lock();
+        portENTER_CRITICAL(&s_lock);s_alive=false;s_state=ZODIAC_FAILED;portEXIT_CRITICAL(&s_lock);
+        s_failure.reason=ZODIAC_ERROR_MEMORY;
+        res_unlock();
+        return ZODIAC_FAILED;
+    }
     return ZODIAC_LOADING;
 }
 bool zodiac_fetch_failure(uint32_t token,zodiac_failure_t *out) {
     if(!out)return false;
-    portENTER_CRITICAL(&s_lock);bool valid=token==s_generation&&s_state==ZODIAC_FAILED;
+    res_lock();
+    portENTER_CRITICAL(&s_lock);bool valid=token==s_generation&&s_state==ZODIAC_FAILED;portEXIT_CRITICAL(&s_lock);
     if(valid)*out=s_failure;
-    portEXIT_CRITICAL(&s_lock);return valid;
+    res_unlock();return valid;
 }
 zodiac_state_t zodiac_fetch_poll(uint32_t token,zodiac_data_t *out) {
-    portENTER_CRITICAL(&s_lock);zodiac_state_t state=token==s_generation?s_state:ZODIAC_IDLE;
+    res_lock();
+    portENTER_CRITICAL(&s_lock);zodiac_state_t state=token==s_generation?s_state:ZODIAC_IDLE;portEXIT_CRITICAL(&s_lock);
     if(state==ZODIAC_READY&&out)*out=s_result;
-    portEXIT_CRITICAL(&s_lock);return state;
+    res_unlock();return state;
 }
 void zodiac_fetch_cancel(void){portENTER_CRITICAL(&s_lock);++s_generation;s_state=ZODIAC_IDLE;portEXIT_CRITICAL(&s_lock);}

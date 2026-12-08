@@ -97,6 +97,8 @@ static void dot(painter_t *p, float x, float y, int diameter, uint32_t color) {
     int left = p->x + (int)lroundf(x - (diameter - 1) * .5f);
     int top = p->y + (int)lroundf(y - (diameter - 1) * .5f);
     lv_area_t a = { left, top, left + diameter - 1, top + diameter - 1 };
+    const lv_area_t *clip = &p->layer->_clip_area;
+    if (a.x2 < clip->x1 || a.x1 > clip->x2 || a.y2 < clip->y1 || a.y1 > clip->y2) return;
     p->dot.bg_color = lv_color_hex(color);
     lv_draw_rect(p->layer, &p->dot, &a);
 }
@@ -237,6 +239,8 @@ static void icon_event(lv_event_t *e) {
         lv_area_t area = {p.x + art->x, p.y + art->y,
                           p.x + art->x + art->image->header.w - 1,
                           p.y + art->y + art->image->header.h - 1};
+        const lv_area_t *clip = &p.layer->_clip_area;
+        if (area.x2 < clip->x1 || area.x1 > clip->x2 || area.y2 < clip->y1 || area.y1 > clip->y2) return;
         lv_draw_image(p.layer, &image, &area);
         return;
     }
@@ -315,10 +319,9 @@ static void temp_event(lv_event_t *e) {
         x += 6*pitch;
     }
     if (ui->has_data) {
-        for (int k = 0; k < 8; ++k) {
-            float a = k*PI/4;
-            dot(&p,x+8+cosf(a)*9,11+sinf(a)*9,5,WX_IVORY);
-        }
+        static const float deg_dx[8] = {9.0f, 6.363961f, 0.0f, -6.363961f, -9.0f, -6.363961f, 0.0f, 6.363961f};
+        static const float deg_dy[8] = {0.0f, 6.363961f, 9.0f, 6.363961f, 0.0f, -6.363961f, -9.0f, -6.363961f};
+        for (int k = 0; k < 8; ++k) dot(&p, x + 8 + deg_dx[k], 11 + deg_dy[k], 5, WX_IVORY);
     }
 }
 static void pin_event(lv_event_t *e) {

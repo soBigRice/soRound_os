@@ -62,6 +62,9 @@ static void hardware_deinit(void) {
     if (s_data_if)  { audio_codec_delete_data_if(s_data_if);   s_data_if  = NULL; }
     if (s_tx)       { i2s_del_channel(s_tx); s_tx = NULL; }
     esp_log_level_set("i2s_common", ESP_LOG_INFO);   // 恢复,后续真有 i2s 错误照常打印
+#ifdef ESP_PLATFORM
+    power_audio_off();                               // 关闭 ALDO1 音频供电,降低空闲功耗
+#endif
 }
 
 static void hardware_init(void) {
@@ -244,6 +247,11 @@ static void output_worker(void *arg) {
         }
         if (!owns_bus) {
             if (failed_generation == generation) { ulTaskNotifyTake(pdTRUE, portMAX_DELAY); continue; }
+            // 静音状态下若无待取消的 WAV 请求，无需上电占总线；待取消静音唤醒后再恢复。
+            portENTER_CRITICAL(&s_mux);
+            bool silent_idle = settings_silent() && s_req != 5;
+            portEXIT_CRITICAL(&s_mux);
+            if (silent_idle) { ulTaskNotifyTake(pdTRUE, portMAX_DELAY); continue; }
             if (!audio_bus_acquire(pdMS_TO_TICKS(50))) continue;
             owns_bus = true;
             hardware_init();
@@ -284,12 +292,17 @@ static void output_worker(void *arg) {
         s_busy = false;
         s_playing_req=0;
         if(!s_client && !s_scene && !s_req)s_wanted=false;
+        bool release_for_mute = owns_bus && settings_silent() && !s_req;
+        bool more_work = s_req != 0 || (!s_wanted);
         portEXIT_CRITICAL(&s_mux);
         if (s_io_failed) {
             hardware_deinit(); audio_bus_release(); owns_bus = false; failed_generation = generation;
+        } else if (release_for_mute) {
+            // 静音后立即释放 ES8311/I2S 总线与供电，取消静音时由 audio_out_on_silent_changed 唤醒恢复。
+            hardware_deinit(); audio_bus_release(); owns_bus = false;
         }
         // 播放结束/取消后才释放 codec 和 I2S;绝不在 write 仍阻塞时强行 free。
-        ulTaskNotifyTake(pdTRUE, req ? 0 : portMAX_DELAY);
+        ulTaskNotifyTake(pdTRUE, (req && !release_for_mute) || more_work ? 0 : portMAX_DELAY);
     }
 }
 
@@ -300,7 +313,11 @@ static bool ensure_worker(void) {
     s_wanted = true; s_volume = volume;
     bool create=!s_worker && !s_starting;if(create)s_starting=true;
     portEXIT_CRITICAL(&s_mux);
+#ifdef ESP_PLATFORM
+    if (create && xTaskCreatePinnedToCore(output_worker, "aout", 4096, NULL, 4, &s_worker, 0) != pdPASS) {
+#else
     if (create && xTaskCreate(output_worker, "aout", 4096, NULL, 5, &s_worker) != pdPASS) {
+#endif
         portENTER_CRITICAL(&s_mux); s_wanted = false;s_starting=false;s_scene=0;
         if(s_req==5)s_wav_state=AUDIO_WAV_FAILED;
         s_req=0;portEXIT_CRITICAL(&s_mux);
@@ -341,6 +358,7 @@ static void play(int req) {
 void audio_out_alarm(void) { play(2); }
 void audio_out_blip(void) { play(1); }
 void audio_out_knock(void) { play(3); }
+void audio_out_on_silent_changed(void) { notify_worker(); }
 
 bool audio_out_scene_start(audio_scene_t scene) {
     if(scene<AUDIO_SCENE_RAIN || scene>AUDIO_SCENE_FIRE || settings_silent())return false;

@@ -26,6 +26,7 @@ struct mimi_assets {
     FILE *file;
     uint32_t file_bytes;
     frame_index_t index[MIMI_ASSET_FRAME_COUNT];
+    uint32_t validated[(MIMI_ASSET_FRAME_COUNT+31u)/32u];
     uint8_t *input;
 #ifdef ESP_PLATFORM
     tinfl_decompressor *inflate;
@@ -207,14 +208,17 @@ bool mimi_assets_load(mimi_assets_t *a,unsigned index,mimi_asset_slot_t *s) {
         .span_count=f->raw[MIMI_ASSET_SPANS]/8,.body_rows=s->body_rows};
     if(s->base_rows[0]||s->span_rows[0]||s->base_rows[MIMI_ASSET_SIDE]!=s->frame.base_bytes||
        s->span_rows[MIMI_ASSET_SIDE]!=s->frame.span_count||!index_body(s))return false;
-    for(unsigned row=0;row<MIMI_ASSET_SIDE;row++){
-        uint32_t base=s->base_rows[row],end=s->base_rows[row+1],first=s->span_rows[row],last=s->span_rows[row+1];
-        if(base>=end||end>s->frame.base_bytes||end-base>MIMI_ASSET_MAX_BASE_ROW_BYTES||
-           !validate_rle(s->frame.base_rle+base,end-base,MIMI_ASSET_SIDE,2)||first>last||last>s->frame.span_count||last-first>MIMI_ASSET_MAX_ROW_SPANS)return false;
-        for(uint32_t i=first;i<last;i++){
-            const uint8_t *span=s->frame.span_data+i*8;unsigned x=u16(span),n=u16(span+2);
-            if(!n||x+n>MIMI_ASSET_SIDE||!span[6]||span[6]>32||span[7])return false;
+    if(!(a->validated[index/32u]&(1u<<(index%32u)))){
+        for(unsigned row=0;row<MIMI_ASSET_SIDE;row++){
+            uint32_t base=s->base_rows[row],end=s->base_rows[row+1],first=s->span_rows[row],last=s->span_rows[row+1];
+            if(base>=end||end>s->frame.base_bytes||end-base>MIMI_ASSET_MAX_BASE_ROW_BYTES||
+               !validate_rle(s->frame.base_rle+base,end-base,MIMI_ASSET_SIDE,2)||first>last||last>s->frame.span_count||last-first>MIMI_ASSET_MAX_ROW_SPANS)return false;
+            for(uint32_t i=first;i<last;i++){
+                const uint8_t *span=s->frame.span_data+i*8;unsigned x=u16(span),n=u16(span+2);
+                if(!n||x+n>MIMI_ASSET_SIDE||!span[6]||span[6]>32||span[7])return false;
+            }
         }
+        a->validated[index/32u]|=1u<<(index%32u);
     }
     return true;
 }

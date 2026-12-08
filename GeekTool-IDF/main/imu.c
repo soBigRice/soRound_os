@@ -10,7 +10,7 @@
 
 static const char *TAG = "imu";
 static i2c_master_dev_handle_t s_dev;
-static bool s_ok, s_initializing;
+static bool s_ok, s_initializing, s_sleeping;
 static portMUX_TYPE s_init_mux = portMUX_INITIALIZER_UNLOCKED;
 static int64_t s_ready_at_us;
 static int64_t s_retry_after_us, s_sample_changed_us;
@@ -68,9 +68,22 @@ static bool init_device(void) {
         return false;
     }
     s_ready_at_us = esp_timer_get_time() + 20000;
-    s_read_errors = 0; s_have_stamp = false;
+    s_read_errors = 0; s_have_stamp = false; s_sleeping = false;
     ESP_LOGI(TAG, "QMI8658 ready");
     return true;
+}
+
+void imu_set_sleep(bool sleep) {
+    if (!s_io_lock) return;
+    if (xSemaphoreTake(s_io_lock, pdMS_TO_TICKS(120)) != pdTRUE) return;
+    portENTER_CRITICAL(&s_init_mux); bool ready = s_ok; portEXIT_CRITICAL(&s_init_mux);
+    if (ready && s_dev && sleep != s_sleeping) {
+        if (wr(0x08, sleep ? 0x00 : 0x03)) {
+            s_sleeping = sleep;
+            if (!sleep) { s_ready_at_us = esp_timer_get_time() + 20000; s_have_stamp = false; }
+        }
+    }
+    xSemaphoreGive(s_io_lock);
 }
 
 bool imu_init(void) {
@@ -101,6 +114,10 @@ static bool read_sample(uint8_t *b, size_t count) {
     if (xSemaphoreTake(s_io_lock, pdMS_TO_TICKS(120)) != pdTRUE) return false;
     int64_t now = esp_timer_get_time();
     portENTER_CRITICAL(&s_init_mux); bool ready=s_ok; portEXIT_CRITICAL(&s_init_mux);
+    if (ready && s_sleeping) {
+        if (wr(0x08, 0x03)) { s_sleeping = false; s_ready_at_us = now + 20000; s_have_stamp = false; }
+        else ready = false;
+    }
     bool ok=false;
     if (ready && now >= s_ready_at_us) {
         // QST Rev A section 5.5: 0x30..32 increments every sample, even when
@@ -140,6 +157,25 @@ bool imu_read_gyro(float *x, float *y, float *z) {
     *x = gx / 64.0f;                              // ±512dps → 64 LSB/dps
     *y = gy / 64.0f;
     *z = gz / 64.0f;
+    return true;
+}
+
+bool imu_read_accel_gyro(float *ax_out, float *ay_out, float *az_out,
+                         float *gx_out, float *gy_out, float *gz_out) {
+    uint8_t b[17];
+    if (!read_sample(b, sizeof b)) return false;
+    int16_t ax = (int16_t)((b[6]  << 8) | b[5]);
+    int16_t ay = (int16_t)((b[8]  << 8) | b[7]);
+    int16_t az = (int16_t)((b[10] << 8) | b[9]);
+    int16_t gx = (int16_t)((b[12] << 8) | b[11]);
+    int16_t gy = (int16_t)((b[14] << 8) | b[13]);
+    int16_t gz = (int16_t)((b[16] << 8) | b[15]);
+    if (ax_out) *ax_out = ax / 16384.0f;
+    if (ay_out) *ay_out = ay / 16384.0f;
+    if (az_out) *az_out = az / 16384.0f;
+    if (gx_out) *gx_out = gx / 64.0f;
+    if (gy_out) *gy_out = gy / 64.0f;
+    if (gz_out) *gz_out = gz / 64.0f;
     return true;
 }
 

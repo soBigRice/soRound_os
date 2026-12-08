@@ -139,7 +139,5 @@ void mimi_pet_step(mimi_pet_t *pet, uint32_t elapsed_ms) {
             }
         }
     }
-    float phase = pet->mood_ms / 1000.f;
-    pet->bounce = pet->mood == MIMI_HAPPY && phase < 1.8f ?
-        -12 * fabsf(sinf(phase * 9)) * expf(-phase * 1.5f) : 0;
+    pet->bounce = 0;
 }

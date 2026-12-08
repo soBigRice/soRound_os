@@ -23,13 +23,14 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include <math.h>
+#include <stdlib.h>
 
 #define ICON 196
 #define SWAP_MS    220    // 切换动画总时长(ms);半程滑出、半程滑入
 #define SWAP_SLIDE 56     // 中心块滑动幅度(px,越小越不易撕裂)
 
 // 注册表
-const app_t *const APPS[] = { &app_wifi, &app_i2c, &app_sys, &app_weather, &app_calendar, &app_countdown, &app_stopwatch, &app_settings, &app_ota, &app_audio, &app_level, &app_maze, &app_fluid, &app_dice, &app_mouse, &app_twin, &app_answers, &app_zodiac, &app_merit, &app_pixels, &app_garden, &app_focus, &app_capsules, &app_watchfaces, &app_stocks, &app_mimi };
+const app_t *const APPS[] = { &app_wifi, &app_i2c, &app_sys, &app_weather, &app_calendar, &app_countdown, &app_stopwatch, &app_settings, &app_ota, &app_audio, &app_level, &app_maze, &app_fluid, &app_dice, &app_mouse, &app_twin, &app_answers, &app_zodiac, &app_merit, &app_pixels, &app_garden, &app_focus, &app_capsules, &app_watchfaces, &app_stocks, &app_mimi, &app_vehicle };
 const int APP_COUNT = sizeof(APPS) / sizeof(APPS[0]);
 
 static lv_obj_t *launcher_screen, *app_screen;
@@ -44,12 +45,15 @@ static bool s_app_fullscreen;
 static int cur, pending_app;
 static pwr_state_t s_last_pwr = PWR_UNKNOWN;
 static uint32_t s_last_batt_color = UINT32_MAX;
+static int s_last_soc = -1;
+static lv_timer_t *s_app_timer, *s_battery_timer;
+static bool s_screen_off;
 static bool s_app_visible;
 static uint32_t s_tick_at;
 static void battery_visibility(bool covered);
 static bool battery_covered(void) {
-    // OTA 按页面约定只显示一个点阵圆圈;仅在该 App 收起实线电量层。
-    return lock_is_locked() || cur_app == &app_ota || s_demo_source == &app_ota || s_demo_fullscreen || s_app_fullscreen;
+    // OTA 按页面约定只显示一个点阵圆圈;快捷面板完全遮挡顶层;收起实线电量层避免每帧重绘458×458圆弧。
+    return lock_is_locked() || quickpanel_is_open() || cur_app == &app_ota || s_demo_source == &app_ota || s_demo_fullscreen || s_app_fullscreen;
 }
 static void header_app_style(void) {
     const app_t *shown=s_demo_source?s_demo_source:cur_app;
@@ -74,7 +78,7 @@ static void header_app_style(void) {
     lv_obj_align(g_title, LV_ALIGN_TOP_MID, 0, stocks ? 56 : compact ? 52 : 46);
     lv_obj_set_size(g_back, (controls || book || stocks) ? 44 : (compact ? 40 : 48), (controls || book || stocks) ? 44 : (compact ? 40 : 48));
     lv_obj_align(g_back, LV_ALIGN_TOP_MID, stocks ? -111 : (controls || book) ? -110 : -100, stocks ? 53 : compact ? 52 : 40);
-    lv_obj_align(g_bolt,LV_ALIGN_TOP_MID,weather?-30:0,14);
+    lv_obj_align(g_bolt,LV_ALIGN_TOP_MID,(weather || shown == &app_fluid)?-30:0,14);
     lv_obj_set_style_bg_color(g_back, lv_color_hex(weather ? 0x22272a : 0x16161a), 0);
     // A版股票使用细环；其余页面每次进入/返回都恢复原尺寸和电量语义。
     // Stock direction A uses a thin ring; entering/leaving restores other pages and battery semantics.
@@ -132,7 +136,9 @@ static void apply_app(int i) {
        黑底全程不动,只重绘中心一小块,从设计上避开整屏滑的撕裂。 ---- */
 static int  swap_exit_x;     // 本次滑出的半程目标 x(正负取决于左右滑)
 static int queued_dir;
+static bool queued_open;
 static void nav(int dir);
+static void enter_app(void);
 static bool swapped;         // 本次动画是否已在中点换过内容
 
 static void swap_exec(void *var, int32_t v) {        // v: 0..256
@@ -145,6 +151,8 @@ static void swap_exec(void *var, int32_t v) {        // v: 0..256
         if (!swapped) {
             cur = pending_app;
             lv_obj_add_flag(g_iconart, LV_OBJ_FLAG_HIDDEN);
+            lv_obj_set_style_opa_layered(g_iconart, LV_OPA_COVER, 0);
+            lv_obj_set_style_opa(g_iconart, LV_OPA_COVER, 0);
             lv_obj_remove_flag(g_nextart, LV_OBJ_FLAG_HIDDEN);
             lv_obj_t *old = g_iconart; g_iconart = g_nextart; g_nextart = old;
             set_app_name(cur);
@@ -155,18 +163,26 @@ static void swap_exec(void *var, int32_t v) {        // v: 0..256
         opa = LV_OPA_COVER * w / 128;
     }
     lv_obj_set_style_translate_x(g_icon, x, 0);
-    // Composite once so rounded stroke joins keep a uniform tone during the fade.
-    lv_obj_set_style_opa_layered(g_icon, opa, 0);
+    // 外圈与图标像素互不重叠;单层图标直接改 opa,免去 24KB PSRAM ARGB8888 离屏层。
+    // The rim and artwork never overlap; single-mask icons fade directly without an offscreen layer.
+    lv_obj_set_style_border_opa(g_icon, opa, 0);
+    bool layered = companion_launcher_icon_needs_layer(cur);
+    lv_obj_set_style_opa_layered(g_iconart, layered ? opa : LV_OPA_COVER, 0);
+    lv_obj_set_style_opa(g_iconart, layered ? LV_OPA_COVER : opa, 0);
     lv_obj_set_style_translate_x(g_name, x, 0);
     lv_obj_set_style_opa(g_name, opa, 0);
 }
 
 static void swap_completed(lv_anim_t *a) {
     (void)a;
+    bool open = queued_open; queued_open = false;
     int dir = queued_dir; queued_dir = 0;
-    if (dir) nav(dir);
+    if (open && !cur_app && !lock_is_locked() && !quickpanel_is_open() &&
+        lv_screen_active() == launcher_screen) enter_app();
+    else if (dir) nav(dir);
 }
 static void nav(int dir) {
+    queued_open = false;
     if (lv_anim_get(&swap_exit_x, swap_exec)) { queued_dir = dir; return; }  // 最多缓存一个后续方向,快速连击也有响应
     pending_app = (cur + dir + APP_COUNT) % APP_COUNT;
     // 准备下一图标发生在动画开始前;中间帧只交换已建好的对象。
@@ -203,13 +219,14 @@ static void render_watchdog(void *arg) {
     int stuck = 0;
 #ifdef ESP_PLATFORM
     UBaseType_t lowest_stack=(UBaseType_t)-1;
+    TaskHandle_t ui_task=NULL;
 #endif
     for (;;) {
         vTaskDelay(pdMS_TO_TICKS(1000));
 #ifdef ESP_PLATFORM
         // 在独立看门狗中测实际LVGL任务，避免把日志栈算进绘制路径；IDF的水位单位为字节。
         // Sample the real LVGL task from this watchdog, outside the draw stack; IDF reports bytes.
-        TaskHandle_t ui_task=xTaskGetHandle("taskLVGL");
+        if(!ui_task)ui_task=xTaskGetHandle("taskLVGL");
         if(ui_task) {
             UBaseType_t free_stack=uxTaskGetStackHighWaterMark(ui_task);
             if(free_stack<lowest_stack) {
@@ -231,6 +248,24 @@ static void render_watchdog(void *arg) {
        没有它,滑动/动画起步时 CPU 还在 80MHz,DFS 升频有迟滞 → 前几帧掉帧的"粘滞感"。 ---- */
 static esp_pm_lock_handle_t s_boost;
 static bool s_boosted;
+void launcher_touch_boost(void) {
+    if (s_boost && !s_boosted) {
+        s_boosted = true;
+        esp_pm_lock_acquire(s_boost);
+    }
+}
+void launcher_set_screen_off(bool off) {
+    if (s_screen_off == off) return;
+    s_screen_off = off;
+    if (s_app_timer) {
+        uint32_t period = (off && (!cur_app || !cur_app->tick_in_background)) ? 500 : 20;
+        lv_timer_set_period(s_app_timer, period);
+    }
+    if (s_battery_timer) {
+        if (off) lv_timer_pause(s_battery_timer);
+        else     lv_timer_resume(s_battery_timer);
+    }
+}
 static void touch_boost_poll(void) {
     if (!s_boost) return;
     bool want = lv_display_get_inactive_time(NULL) < 400;
@@ -249,6 +284,7 @@ static void app_tick_timer(lv_timer_t *t) {
     (void)t;
     s_lvgl_hb++;
     touch_boost_poll();
+    if (queued_open && (lock_is_locked() || quickpanel_is_open())) queued_open = false;
     battery_visibility(battery_covered());
     if (!cur_app) return;
     bool visible = launcher_app_visible();
@@ -312,7 +348,13 @@ static void icon_released(lv_event_t *e) {
     lv_indev_get_point(id, &p);
     int dx = p.x - s_press_pt.x, dy = p.y - s_press_pt.y;
     if (dx * dx + dy * dy > 22 * 22) return;            // 位移 >22px = 滑动,不进 app
-    if (lv_anim_get(&swap_exit_x, swap_exec)) return;   // 切换动画进行中,忽略
+    if (lv_anim_get(&swap_exit_x, swap_exec)) {
+        // 动画结束后进入本次滑动的目标，后续导航可取消。
+        // Open the destination after the swap; further navigation cancels the tap.
+        queued_open = true;
+        queued_dir = 0;
+        return;
+    }
     enter_app();
 }
 
@@ -356,9 +398,9 @@ void go_home(void) {
     lv_obj_add_flag(g_back, LV_OBJ_FLAG_HIDDEN);
     if (cur_app->exit) cur_app->exit();
     s_app_fullscreen=false;
-    // App退出先提交最后副本，再有界等待；失败仍留在后台队列，不能当作保存成功。
-    // Exit hooks submit their final snapshots; the bounded barrier retains failed writes for retry.
-    if(!ui_persistence_flush(2000))ESP_LOGW("store","exit save remains pending");
+    // App退出立即异步唤醒持久层尽快落盘，不阻塞 LVGL 渲染线程等待 Flash 擦写。
+    // Exit hooks submit final snapshots; flush asynchronously so Flash writes never stall LVGL.
+    ui_persistence_flush_async();
     cur_app = NULL;
     battery_visibility(battery_covered());
     header_app_style();
@@ -373,6 +415,33 @@ static void hotzone_gesture_cb(lv_event_t *e) {
     if (cur_app!=&app_demo && lv_indev_get_gesture_dir(lv_indev_active()) == LV_DIR_BOTTOM) quickpanel_open();
 }
 
+static void battery_ring_draw(lv_event_t *event) {
+    lv_obj_t *ring = lv_event_get_current_target(event);
+    lv_layer_t *layer = lv_event_get_layer(event);
+    lv_area_t area;
+    lv_obj_get_coords(ring, &area);
+    int left = lv_obj_get_style_pad_left(ring, LV_PART_MAIN);
+    int right = lv_obj_get_style_pad_right(ring, LV_PART_MAIN);
+    int top = lv_obj_get_style_pad_top(ring, LV_PART_MAIN);
+    int bottom = lv_obj_get_style_pad_bottom(ring, LV_PART_MAIN);
+    int radius = LV_MIN(lv_area_get_width(&area) - left - right,
+                        lv_area_get_height(&area) - top - bottom) / 2;
+    int inset = LV_MAX4(lv_obj_get_style_pad_left(ring, LV_PART_INDICATOR),
+                        lv_obj_get_style_pad_right(ring, LV_PART_INDICATOR),
+                        lv_obj_get_style_pad_top(ring, LV_PART_INDICATOR),
+                        lv_obj_get_style_pad_bottom(ring, LV_PART_INDICATOR));
+    int inner = radius - LV_MAX(lv_obj_get_style_arc_width(ring, LV_PART_MAIN),
+                          inset + lv_obj_get_style_arc_width(ring, LV_PART_INDICATOR)) - 2;
+    if (inner <= 0) return;
+    int cx = area.x1 + radius + left, cy = area.y1 + radius + top;
+    const lv_area_t *clip = &layer->_clip_area;
+    int dx = LV_MAX(abs(clip->x1 - cx), abs(clip->x2 - cx));
+    int dy = LV_MAX(abs(clip->y1 - cy), abs(clip->y2 - cy));
+    // 圆环内侧不含像素，中心脏块无需反复计算两层弧的遮罩。
+    // Center tiles wholly inside the ring need neither arc mask.
+    if (dx * dx + dy * dy < inner * inner) lv_event_stop_processing(event);
+}
+
 /* ---- 顶层悬浮:电量环 + 标题 + 返回 + 下拉热区 + 快捷面板 ---- */
 static void build_overlay(void) {
     lv_obj_t *top = lv_layer_top();
@@ -385,6 +454,7 @@ static void build_overlay(void) {
     lv_arc_set_range(g_batt, 0, 100);
     lv_arc_set_value(g_batt, 0);                 // 真实电量由 battery_timer_cb 填
     lv_obj_remove_style(g_batt, NULL, LV_PART_KNOB);
+    lv_obj_add_event_cb(g_batt, battery_ring_draw, LV_EVENT_DRAW_MAIN | LV_EVENT_PREPROCESS, NULL);
     lv_obj_remove_flag(g_batt, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_set_style_arc_color(g_batt, lv_color_hex(0x15151a), LV_PART_MAIN);
     lv_obj_set_style_arc_width(g_batt, 8, LV_PART_MAIN);
@@ -477,7 +547,7 @@ static void bolt_breath(bool on) {
 
 static void battery_visibility(bool covered) {
     static int previous=-1;
-    int mode=covered?0:cur_app==&app_weather?1:2;
+    int mode=covered?0:(cur_app==&app_weather || cur_app==&app_fluid)?1:2;
     if(mode==previous)return;
     previous=mode;
     if(mode==2)lv_obj_remove_flag(g_batt,LV_OBJ_FLAG_HIDDEN);
@@ -499,8 +569,11 @@ static void battery_timer_cb(lv_timer_t *t) {
     if (!power_read(&soc, &st)) return;          // 读失败:保持上次显示
     if (soc < 0)   soc = 0;
     if (soc > 100) soc = 100;
-    lv_arc_set_value(g_batt, soc);
-    lv_label_set_text_fmt(g_batt_percent,"%d%%",soc);
+    if (soc != s_last_soc) {
+        lv_arc_set_value(g_batt, soc);
+        lv_label_set_text_fmt(g_batt_percent,"%d%%",soc);
+        s_last_soc = soc;
+    }
 
     uint32_t col;
     switch (st) {
@@ -562,7 +635,8 @@ bool launcher_start(void) {
     g_name = lv_label_create(launcher_screen);
     lv_obj_set_style_text_color(g_name, lv_color_hex(COL_TXT), 0);
     lv_obj_set_style_text_font(g_name, &font_location_24, 0);
-    lv_obj_set_width(g_name,300);
+    lv_obj_set_width(g_name, LV_SIZE_CONTENT);
+    lv_obj_set_style_max_width(g_name, 300, 0);
     lv_obj_set_style_text_align(g_name,LV_TEXT_ALIGN_CENTER,0);
     lv_obj_align(g_name, LV_ALIGN_CENTER, 0, ICON / 2 + 14);
 
@@ -587,14 +661,14 @@ bool launcher_start(void) {
     lv_screen_load(launcher_screen);
 
     esp_pm_lock_create(ESP_PM_CPU_FREQ_MAX, 0, "touch", &s_boost);   // 触摸加速锁(touch_boost_poll)
-    lv_timer_t *app_timer=lv_timer_create(app_tick_timer,20,NULL);
+    s_app_timer=lv_timer_create(app_tick_timer,20,NULL);
     bool watchdog=xTaskCreate(render_watchdog,"rwdt",2560,NULL,configMAX_PRIORITIES-2,NULL)==pdPASS;
 
     power_init();
     battery_timer_cb(NULL);                       // 开机立即读一次电量
-    lv_timer_t *battery_timer=lv_timer_create(battery_timer_cb,2000,NULL);
+    s_battery_timer=lv_timer_create(battery_timer_cb,2000,NULL);
 
     bool lock_ready=lock_init();                   // 锁屏 / 表盘 / 实体键 / 省电
     lock_set(true);                               // 开机/烧录后默认进锁屏(表盘),BOOT 短按解锁
-    return app_timer && watchdog && battery_timer && lock_ready;
+    return s_app_timer && watchdog && s_battery_timer && lock_ready;
 }

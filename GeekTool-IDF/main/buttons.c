@@ -47,8 +47,13 @@ button_event_t buttons_poll(bool control_active) {
     if (s_armed && s_stable == 0 && raw == 0 && !s_long_sent && now - s_press_at >= LONG_PRESS_US) {
         s_long_sent = true; event = BUTTON_LONG;
     }
-    // PMU 硬件已去抖;保持原 100ms I2C 读取节奏,不因 GPIO 的 20ms 轮询增加总线压力。
-    if (now - s_power_at >= POWER_POLL_US) {
+    // PMU 硬件已去抖;App 可见时保持 100ms 轮询,不可见时降至 1s 减少空闲 I2C 唤醒。
+#ifdef ESP_PLATFORM
+    int64_t poll_us = control_active ? POWER_POLL_US : 1000000;
+#else
+    int64_t poll_us = POWER_POLL_US;
+#endif
+    if (now - s_power_at >= poll_us) {
         s_power_at = now;
         int power_event = power_key_event();
         if (power_event == 1 && control_active) { s_control = true; s_control_at = now; }

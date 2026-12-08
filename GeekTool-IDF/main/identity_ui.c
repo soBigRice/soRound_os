@@ -2,10 +2,17 @@
 #include "identity_geometry.h"
 #include "src/core/lv_obj_private.h"
 #include "src/core/lv_obj_class_private.h"
+#include <limits.h>
 #include <math.h>
 
 typedef struct {lv_obj_t obj; uint32_t elapsed_ms;} logo_t;
-typedef struct {lv_obj_t obj; lv_obj_t *logo,*name,*status; bool elapsed,ready;} boot_t;
+typedef struct {
+    lv_obj_t obj;
+    lv_obj_t *logo,*name,*status;
+    bool elapsed,ready,error;
+    lv_opa_t name_opa,status_opa;
+    int32_t name_y;
+} boot_t;
 static lv_obj_t *s_boot;
 
 static int32_t phase(uint32_t ms, uint32_t start, uint32_t duration) {
@@ -23,12 +30,11 @@ static void logo_draw(lv_obj_t *obj,lv_layer_t *layer) {
     float scale=(float)lv_obj_get_width(obj)/IDENTITY_VIEWBOX;
     int cx=area.x1+(int)lroundf(IDENTITY_RING_CX*scale);
     int cy=area.y1+(int)lroundf(IDENTITY_RING_CY*scale);
-    lv_draw_line_dsc_t style;lv_draw_line_dsc_init(&style);
-    lv_obj_init_draw_line_dsc(obj,LV_PART_MAIN,&style);
+    lv_opa_t opa=lv_obj_get_style_opa_recursive(obj,LV_PART_MAIN);
     int32_t sweep=360*eased(phase(logo->elapsed_ms,160,740))/LV_BEZIER_VAL_MAX;
     if(sweep) {
         lv_draw_arc_dsc_t ring;lv_draw_arc_dsc_init(&ring);
-        ring.base.obj=obj;ring.opa=style.opa;ring.color=lv_color_hex(IDENTITY_WHITE);
+        ring.base.obj=obj;ring.opa=opa;ring.color=lv_color_hex(IDENTITY_WHITE);
         // LVGL arc radius is the outer edge, while the SVG radius is its centerline.
         ring.center=(lv_point_t){cx,cy};ring.radius=(uint16_t)lroundf(IDENTITY_OUTER_RADIUS*scale);
         ring.width=(uint16_t)lroundf(IDENTITY_STROKE*scale);
@@ -44,7 +50,7 @@ static void logo_draw(lv_obj_t *obj,lv_layer_t *layer) {
     int y=area.y1+(int)lroundf((IDENTITY_RING_CY+dx*sinf(angle)+dy*cosf(angle))*scale);
     int diameter=(int)lroundf(2.f*IDENTITY_DOT_RADIUS*scale);
     lv_draw_rect_dsc_t dot;lv_draw_rect_dsc_init(&dot);
-    dot.base.obj=obj;dot.bg_opa=(lv_opa_t)((uint32_t)style.opa*alpha/LV_BEZIER_VAL_MAX);
+    dot.base.obj=obj;dot.bg_opa=(lv_opa_t)((uint32_t)opa*alpha/LV_BEZIER_VAL_MAX);
     dot.bg_color=lv_color_hex(IDENTITY_RED);dot.radius=LV_RADIUS_CIRCLE;
     lv_area_t bounds={x-diameter/2,y-diameter/2,x-diameter/2+diameter-1,y-diameter/2+diameter-1};
     lv_draw_rect(layer,&dot,&bounds);
@@ -76,10 +82,13 @@ static void boot_advance(void *var,int32_t ms) {
     uint32_t logo_ms=ms<1700?(uint32_t)ms*1000/1700:1000;
     if(logo->elapsed_ms!=logo_ms){logo->elapsed_ms=logo_ms;lv_obj_invalidate(boot->logo);}
     int32_t fade=phase((uint32_t)ms,1820,480);
-    lv_obj_set_style_text_opa(boot->name,(lv_opa_t)(255*fade/LV_BEZIER_VAL_MAX),0);
+    lv_opa_t name_opa=(lv_opa_t)(255*fade/LV_BEZIER_VAL_MAX);
+    if(name_opa!=boot->name_opa){boot->name_opa=name_opa;lv_obj_set_style_text_opa(boot->name,name_opa,0);}
     int baseline=349-7*eased(fade)/LV_BEZIER_VAL_MAX;
-    lv_obj_set_y(boot->name,baseline-font_identity_26.line_height+font_identity_26.base_line);
-    lv_obj_set_style_text_opa(boot->status,(lv_opa_t)(255*phase((uint32_t)ms,2500,300)/LV_BEZIER_VAL_MAX),0);
+    int32_t name_y=baseline-font_identity_26.line_height+font_identity_26.base_line;
+    if(name_y!=boot->name_y){boot->name_y=name_y;lv_obj_set_y(boot->name,name_y);}
+    lv_opa_t status_opa=boot->error?LV_OPA_COVER:(lv_opa_t)(255*phase((uint32_t)ms,2500,300)/LV_BEZIER_VAL_MAX);
+    if(status_opa!=boot->status_opa){boot->status_opa=status_opa;lv_obj_set_style_text_opa(boot->status,status_opa,0);}
 }
 static void boot_completed(lv_anim_t *animation) {
     boot_t *boot=animation->var;boot->elapsed=true;
@@ -92,7 +101,13 @@ bool identity_boot_active(void){return s_boot!=NULL;}
 void identity_boot_message(lv_obj_t *obj,const char *message,bool error) {
     if(!obj)return;
     boot_t *boot=(boot_t *)obj;
-    if(error){boot->ready=false;lv_obj_remove_flag(obj,LV_OBJ_FLAG_HIDDEN);lv_obj_move_foreground(obj);}
+    boot->error=error;
+    if(error){
+        boot->ready=false;
+        lv_obj_remove_flag(obj,LV_OBJ_FLAG_HIDDEN);
+        lv_obj_move_foreground(obj);
+        if(boot->status_opa!=LV_OPA_COVER){boot->status_opa=LV_OPA_COVER;lv_obj_set_style_text_opa(boot->status,LV_OPA_COVER,0);}
+    }
     lv_label_set_text(boot->status,message?message:"");
     lv_obj_set_style_text_color(boot->status,lv_color_hex(error?IDENTITY_RED:0x9a9a9e),0);
 }
@@ -114,6 +129,7 @@ lv_obj_t *identity_boot_create(lv_obj_t *parent) {
     lv_obj_add_flag(obj,LV_OBJ_FLAG_CLICKABLE);
     s_boot=obj;lv_obj_add_event_cb(obj,boot_deleted,LV_EVENT_DELETE,NULL);
     boot_t *boot=(boot_t *)obj;
+    boot->name_opa=LV_OPA_COVER;boot->status_opa=LV_OPA_COVER;boot->name_y=INT32_MIN;
     boot->logo=identity_logo_create(obj,160);boot->name=lv_label_create(obj);boot->status=lv_label_create(obj);
     if(!boot->logo||!boot->name||!boot->status){lv_obj_delete(obj);return NULL;}
     lv_obj_set_pos(boot->logo,153,153);

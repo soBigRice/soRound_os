@@ -30,7 +30,7 @@ static void curve_scroll_cb(lv_event_t *e) {
         lv_opa_t opa = lv_map(df, 0, FADE_R, LV_OPA_COVER, LV_OPA_TRANSP);
         if (lv_obj_get_style_opa(row, 0) != opa) lv_obj_set_style_opa(row, opa, 0);
 
-        bool focus = diff < ROW_H * 0.6;
+        bool focus = diff * 5 < ROW_H * 3;
         lv_opa_t bg = focus ? LV_OPA_10 : LV_OPA_TRANSP;
         if (lv_obj_get_style_bg_opa(row, 0) != bg) lv_obj_set_style_bg_opa(row, bg, 0);
     }

@@ -17,6 +17,7 @@
 #include "resource_store.h"
 #ifdef ESP_PLATFORM
 #include "esp_log.h"
+#include "esp_pm.h"
 #else
 #include <stdio.h>
 #endif
@@ -44,7 +45,22 @@ typedef struct {
 static mimi_pet_t pet;
 static mimi_motion_pose_t scene;
 static mimi_point_t body_ring[64], previous_body[64];
+static mimi_point_t previous_eye_ring[2][48];
+static int previous_eye_x[2], previous_eye_y[2];
+static float previous_eye_alpha[2];
+static uint32_t body_version, previous_eye_body_version[2];
+static bool eye_ready[2];
 static lv_obj_t *root, *body, *eyes[2], *decor[2], *return_button, *error_label;
+#ifdef ESP_PLATFORM
+static esp_pm_lock_handle_t s_vec_pm;
+static bool s_vec_pm_held;
+static void vec_pm_hold(bool hold) {
+    if (!s_vec_pm || hold == s_vec_pm_held) return;
+    if (hold) esp_pm_lock_acquire(s_vec_pm);
+    else esp_pm_lock_release(s_vec_pm);
+    s_vec_pm_held = hold;
+}
+#endif
 static lv_image_dsc_t images[3];
 static uint8_t *masks;
 static mimi_decor_cache_t *decor_cache;
@@ -76,7 +92,7 @@ static void accel_warning(const char *reason) {
 static void accel_hide(void) {
     if(accel_renderer&&accel_show)mimi_render_attach(accel_renderer,NULL);
     if(accel_image)ui_obj_set_hidden(accel_image,true);
-    accel_show=false;accel_published=NULL;body_ready=false;
+    accel_show=false;accel_published=NULL;body_ready=false;eye_ready[0]=eye_ready[1]=false;
 }
 static bool accel_render(void) {
     bool eligible=pet.motion_active&&(pet.motion==MIMI_MOTION_PLAY||pet.motion==MIMI_MOTION_ORBIT||pet.motion==MIMI_MOTION_COMET);
@@ -103,7 +119,7 @@ static bool accel_render(void) {
         ui_obj_set_hidden(body,true);
         for(unsigned e=0;e<2;e++){ui_obj_set_hidden(eyes[e],true);ui_obj_set_hidden(decor[e],true);}
         ui_obj_set_hidden(accel_image,false);lv_obj_invalidate(accel_image);
-        accel_published=frame;accel_show=true;body_ready=false;
+        accel_published=frame;accel_show=true;body_ready=false;eye_ready[0]=eye_ready[1]=false;
     }
     return true;
 }
@@ -151,10 +167,13 @@ static void raster(uint8_t *pixels, int width, int height, const mimi_point_t *r
 static void dot(lv_layer_t *layer,float x,float y,float radius,uint32_t color,float alpha) {
     if(radius<.5f||alpha<=0)return;
     int size=(int)lroundf(radius*2);
+    lv_area_t a={(int)lroundf(x)-size/2,(int)lroundf(y)-size/2,0,0};
+    a.x2=a.x1+size-1;a.y2=a.y1+size-1;
+    const lv_area_t *clip=&layer->_clip_area;
+    if(a.x2<clip->x1||a.x1>clip->x2||a.y2<clip->y1||a.y1>clip->y2)return;
     lv_draw_rect_dsc_t d;lv_draw_rect_dsc_init(&d);
     d.radius=LV_RADIUS_CIRCLE;d.bg_color=lv_color_hex(color);d.bg_opa=(lv_opa_t)lroundf(clamp(alpha,0,1)*255);
-    lv_area_t a={(int)lroundf(x)-size/2,(int)lroundf(y)-size/2,0,0};
-    a.x2=a.x1+size-1;a.y2=a.y1+size-1;lv_draw_rect(layer,&d,&a);
+    lv_draw_rect(layer,&d,&a);
 }
 static uint32_t wheel(float hue) {
     float h=fmodf(hue,360);if(h<0)h+=360;
@@ -243,9 +262,17 @@ static void draw_decor(lv_event_t *event) {
 static void render_pet(void) {
     if(!masks)return;
 #if MIMI_ACCELERATED
-    if(accel_render())return;
+    if(accel_render()){
+#ifdef ESP_PLATFORM
+        vec_pm_hold(false);
+#endif
+        return;
+    }
     ui_obj_set_hidden(body,false);
     for(unsigned e=0;e<2;e++){ui_obj_set_hidden(eyes[e],false);ui_obj_set_hidden(decor[e],false);}
+#endif
+#ifdef ESP_PLATFORM
+    vec_pm_hold(visible&&pet.motion_active);
 #endif
     motion_weight=mimi_pet_motion_mix(&pet);
     mimi_motion_sample(pet.motion,pet.motion_ms,&scene);
@@ -260,7 +287,7 @@ static void render_pet(void) {
     // Rasterize the static full-screen body once; rebuild only changed motion contours.
     if(!body_ready||memcmp(previous_body,body_ring,sizeof body_ring)) {
         lv_image_cache_drop(&images[0]);raster(masks,SCREEN,SCREEN,body_ring,64);
-        memcpy(previous_body,body_ring,sizeof body_ring);body_ready=true;lv_obj_invalidate(body);
+        memcpy(previous_body,body_ring,sizeof body_ring);body_ready=true;++body_version;lv_obj_invalidate(body);
     }
     for(unsigned eye=0;eye<2;++eye) {
         mimi_point_t center={0},ring[48];
@@ -276,9 +303,14 @@ static void render_pet(void) {
             ring[i].x-=x;
             ring[i].y=center.y+(ring[i].y-center.y)*mix(fmaxf(.06f,pet.lid),1,motion_weight)-y;
         }
+        float alpha=mix(1,scene.eye_opa[eye],motion_weight);
+        // 静态凝视/休眠时眼睛轮廓、位置、透明度及身体遮罩均无变化，跳过光栅化与重绘。
+        // Skip eye rasterization, body-mask clipping and invalidation when contour, position, alpha and body mask are unchanged.
+        if(eye_ready[eye]&&previous_eye_body_version[eye]==body_version&&
+           previous_eye_x[eye]==x&&previous_eye_y[eye]==y&&previous_eye_alpha[eye]==alpha&&
+           !memcmp(previous_eye_ring[eye],ring,sizeof ring))continue;
         uint8_t *bitmap=masks+BODY_BYTES+eye*EYE_SIZE*EYE_SIZE;
         lv_image_cache_drop(&images[eye+1]);raster(bitmap,EYE_SIZE,EYE_SIZE,ring,48);
-        float alpha=mix(1,scene.eye_opa[eye],motion_weight);
         int left=EYE_SIZE,top=EYE_SIZE,right=-1,bottom=-1;
         // 使用当前身体遮罩裁切，变形过程中眼睛也不能逸出轮廓。
         // Clip eyes against the current body mask throughout silhouette morphs.
@@ -302,6 +334,9 @@ static void render_pet(void) {
         images[eye+1].data_size=(uint32_t)(EYE_SIZE*EYE_SIZE-top*EYE_SIZE-left);
         lv_image_set_src(eyes[eye],&images[eye+1]);
         lv_obj_set_pos(eyes[eye],x+left,y+top);lv_obj_invalidate(eyes[eye]);
+        memcpy(previous_eye_ring[eye],ring,sizeof ring);
+        previous_eye_x[eye]=x;previous_eye_y[eye]=y;previous_eye_alpha[eye]=alpha;
+        previous_eye_body_version[eye]=body_version;eye_ready[eye]=true;
     }
     prepare_decor();
     // 装饰淡出最后一帧也要失效，避免上一动作的彩环残留。
@@ -353,17 +388,24 @@ static void mimi_visibility(bool show) {
     if(accel_pipeline)mimi_pipeline_invalidate(accel_pipeline);
     accel_requesting=false;
 #endif
+#ifdef ESP_PLATFORM
+    if(!show)vec_pm_hold(false);
+#endif
     visible=show;pressed=false;mimi_pet_touch(&pet,0,0,false);last_tick=lv_tick_get();
     if(return_button)ui_obj_set_hidden(return_button,true);
 }
 static void mimi_exit(void) {
     visible=pressed=false;
+#ifdef ESP_PLATFORM
+    vec_pm_hold(false);
+    if(s_vec_pm){esp_pm_lock_delete(s_vec_pm);s_vec_pm=NULL;}
+#endif
 #if MIMI_ACCELERATED
     // 先撤掉LVGL引用，再等待后台退出；超时的pipeline继续拥有FILE和缓冲，不能提前释放。
     // Detach LVGL references before joining; a timed-out pipeline retains its FILE and buffers instead of freeing live storage.
     if(accel_image)lv_obj_delete(accel_image);
     accel_image=NULL;
-    if(accel_renderer)mimi_render_attach(accel_renderer,NULL);
+    if(accel_renderer){mimi_render_attach(accel_renderer,NULL);mimi_render_deinit(accel_renderer);}
     lv_image_cache_drop(&accel_descriptor);memset(&accel_descriptor,0,sizeof accel_descriptor);
     heap_caps_free(accel_renderer);accel_renderer=NULL;accel_published=NULL;
     if(accel_pipeline){
@@ -376,7 +418,7 @@ static void mimi_exit(void) {
     if(body)lv_obj_delete(body);
     for(unsigned i=0;i<3;++i) { lv_image_cache_drop(&images[i]);memset(&images[i],0,sizeof images[i]); }
     heap_caps_free(masks);masks=NULL;decor_cache=NULL;
-    root=body=return_button=error_label=NULL;decor[0]=decor[1]=NULL;body_ready=decor_was_active=false;
+    root=body=return_button=error_label=NULL;decor[0]=decor[1]=NULL;body_ready=decor_was_active=false;eye_ready[0]=eye_ready[1]=false;
     launcher_set_app_fullscreen(false);
 }
 static void deleted(lv_event_t *event) { if(lv_event_get_target_obj(event)==root)mimi_exit(); }
@@ -395,7 +437,11 @@ static void mimi_enter(lv_obj_t *parent) {
         else {accel_disabled=true;accel_warning("previous worker still owns resources");}
     }
 #endif
-    mimi_pet_init(&pet);visible=true;pressed=consumed=false;body_ready=false;last_tick=lv_tick_get();
+    mimi_pet_init(&pet);visible=true;pressed=consumed=false;body_ready=false;eye_ready[0]=eye_ready[1]=false;last_tick=lv_tick_get();
+#ifdef ESP_PLATFORM
+    if(!s_vec_pm)esp_pm_lock_create(ESP_PM_CPU_FREQ_MAX,0,"mimi_vec",&s_vec_pm);
+    s_vec_pm_held=false;
+#endif
     launcher_set_app_fullscreen(true);
     root=tools_surface(parent,0,0,SCREEN,SCREEN);ui_obj_set_clickable(root,true);ui_obj_set_gesture_bubble(root,false);
     lv_obj_add_event_cb(root,deleted,LV_EVENT_DELETE,NULL);lv_obj_add_event_cb(root,touch,LV_EVENT_ALL,NULL);
@@ -413,12 +459,15 @@ static void mimi_enter(lv_obj_t *parent) {
         if(!accel_disabled&&resource_store_mount()){
             accel_renderer=heap_caps_malloc(mimi_render_bytes(),MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
             if(accel_renderer){
-                mimi_render_init(accel_renderer);accel_pipeline=mimi_pipeline_create(MIMI_ASSET_PATH);
-                if(!accel_pipeline){heap_caps_free(accel_renderer);accel_renderer=NULL;accel_warning("optimized assets unavailable");}
+                if(!mimi_render_init(accel_renderer)){heap_caps_free(accel_renderer);accel_renderer=NULL;accel_warning("no memory for optimized renderer");}
                 else {
-                    accel_descriptor=(lv_image_dsc_t){.header={.magic=LV_IMAGE_HEADER_MAGIC,.cf=LV_COLOR_FORMAT_RGB565,.w=SCREEN,.h=SCREEN,.stride=SCREEN*2},.data=(const uint8_t*)mimi_render_pixels(accel_renderer),.data_size=SCREEN*SCREEN*2};
-                    accel_image=lv_image_create(root);lv_image_set_src(accel_image,&accel_descriptor);
-                    ui_obj_set_clickable(accel_image,false);ui_obj_set_hidden(accel_image,true);
+                    accel_pipeline=mimi_pipeline_create(MIMI_ASSET_PATH);
+                    if(!accel_pipeline){mimi_render_deinit(accel_renderer);heap_caps_free(accel_renderer);accel_renderer=NULL;accel_warning("optimized assets unavailable");}
+                    else {
+                        accel_descriptor=(lv_image_dsc_t){.header={.magic=LV_IMAGE_HEADER_MAGIC,.cf=LV_COLOR_FORMAT_RGB565,.w=SCREEN,.h=SCREEN,.stride=SCREEN*2},.data=(const uint8_t*)mimi_render_pixels(accel_renderer),.data_size=SCREEN*SCREEN*2};
+                        accel_image=lv_image_create(root);lv_image_set_src(accel_image,&accel_descriptor);
+                        ui_obj_set_clickable(accel_image,false);ui_obj_set_hidden(accel_image,true);
+                    }
                 }
             } else accel_warning("no memory for optimized renderer");
         } else if(!accel_disabled)accel_warning("resource volume unavailable");

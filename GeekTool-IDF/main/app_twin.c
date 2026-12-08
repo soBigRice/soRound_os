@@ -32,6 +32,7 @@ static lv_obj_t *g_status, *g_vals, *g_dot;
 static TaskHandle_t   s_task;
 static portMUX_TYPE   s_mux = portMUX_INITIALIZER_UNLOCKED;
 static int            s_shown_link = -1;
+static uint32_t       s_last_vals_ms;
 static bool           s_started;
 static volatile bool  s_run;
 static bool           s_wifi_prev;
@@ -57,6 +58,8 @@ static void sampler(void *arg) {
     (void)arg;
     imu_init();
     uint8_t seq = 0;
+    int soc = 0; pwr_state_t st = PWR_UNKNOWN;
+    unsigned pwr_div = 0;
     TickType_t wake = xTaskGetTickCount();
     for (;;) {
         portENTER_CRITICAL(&s_mux);
@@ -65,11 +68,17 @@ static void sampler(void *arg) {
         portEXIT_CRITICAL(&s_mux);
         if (stop) { vTaskDelete(NULL); return; }
         float ax = 0, ay = 0, az = 0, gx = 0, gy = 0, gz = 0;
+#ifdef ESP_PLATFORM
+        imu_read_accel_gyro(&ax, &ay, &az, &gx, &gy, &gz);
+#else
         imu_read_accel(&ax, &ay, &az);
         imu_read_gyro(&gx, &gy, &gz);
-        int soc = 0; pwr_state_t st = PWR_UNKNOWN;
-        power_read(&soc, &st);
-        if (soc < 0) soc = 0; else if (soc > 100) soc = 100;
+#endif
+        if (pwr_div == 0) {
+            power_read(&soc, &st);
+            if (soc < 0) soc = 0; else if (soc > 100) soc = 100;
+        }
+        if (++pwr_div >= 60) pwr_div = 0;
 
         bool linked = ble_twin_connected();
         portENTER_CRITICAL(&s_mux);
@@ -129,12 +138,28 @@ static void twin_enter(lv_obj_t *parent) {
     s_wifi_prev = wifi_service_enabled();
     if (s_wifi_prev) wifi_service_set_enabled(false);
 
-    s_has_rx = false; s_shown_link = -1; s_linked = false; s_started = false;
+    s_has_rx = false; s_shown_link = -1; s_linked = false; s_started = false; s_last_vals_ms = 0;
     ble_twin_set_rx_cb(on_rx);
     if (ble_twin_start()) {
-        portENTER_CRITICAL(&s_mux); s_run = true; portEXIT_CRITICAL(&s_mux);
-        if (!s_task && xTaskCreate(sampler, "twin", 4096, NULL, 5, &s_task) != pdPASS) {
+        // 若快速退出重进时旧采样任务尚未退出，短暂等待其退出再新建任务。
+        for (int wait = 0; wait < 20; ++wait) {
+            portENTER_CRITICAL(&s_mux); bool busy = s_task != NULL; portEXIT_CRITICAL(&s_mux);
+            if (!busy) break;
+            vTaskDelay(pdMS_TO_TICKS(5));
+        }
+        portENTER_CRITICAL(&s_mux);
+        bool need_task = s_task == NULL;
+        s_run = true;
+        portEXIT_CRITICAL(&s_mux);
+#ifdef ESP_PLATFORM
+        BaseType_t ok = need_task ? xTaskCreatePinnedToCore(sampler, "twin", 4096, NULL, 4, &s_task, 0) : pdPASS;
+#else
+        int ok = need_task ? xTaskCreate(sampler, "twin", 4096, NULL, 5, &s_task) : pdPASS;
+#endif
+        if (ok != pdPASS) {
             portENTER_CRITICAL(&s_mux); s_run = false; portEXIT_CRITICAL(&s_mux);
+            ble_twin_set_rx_cb(NULL);
+            ble_twin_stop();
             lv_label_set_text(g_status, "sampler start fail");
         } else { s_started = true; }
     } else {
@@ -153,20 +178,25 @@ static void twin_tick(void) {
         ui_text(g_status, linked ? "linked" : "advertising as GeekTwin\nopen web/twin.html");
         ui_bg_color(g_dot, linked ? COL_CHARGE : COL_TXT2); s_shown_link = linked;
     }
-    char b[128];
-    snprintf(b, sizeof b, "batt %d%%\nax %+.2f ay %+.2f az %+.2f\ngz %+d dps%s",
-             soc, ax, ay, az, (int)gz, s_has_rx ? "\nrx ok" : "");
-    ui_text(g_vals, b);
+    uint32_t now = lv_tick_get();
+    if (!s_last_vals_ms || now - s_last_vals_ms >= 250) {
+        s_last_vals_ms = now;
+        char b[128];
+        snprintf(b, sizeof b, "batt %d%%\nax %+.2f ay %+.2f az %+.2f\ngz %+d dps%s",
+                 soc, ax, ay, az, (int)gz, s_has_rx ? "\nrx ok" : "");
+        ui_text(g_vals, b);
+    }
 }
 
 static void twin_exit(void) {
     portENTER_CRITICAL(&s_mux); s_run = false; portEXIT_CRITICAL(&s_mux);
 
     ble_twin_set_rx_cb(NULL);                         // 退出后不再接收网页指令,避免 BLE 回调写已退出 app 的状态
-    ble_twin_stop();
+    if (s_started) ble_twin_stop();
     if (s_wifi_prev) wifi_service_set_enabled(true);   // 恢复 WiFi
     g_status = g_vals = g_dot = NULL;
     s_has_rx = false;
+    s_started = false;
 }
 
 const app_t app_twin = { "twin", COL_TXT, twin_enter, twin_tick, twin_exit, NULL, 100 };

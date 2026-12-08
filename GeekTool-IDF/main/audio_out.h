@@ -10,6 +10,7 @@ void audio_out_set_volume(uint8_t v);   // 0-100(硬件音量)
 void audio_out_alarm(void);             // 倒计时闹铃和弦(静音模式或未初始化则不响)
 void audio_out_blip(void);              // 短提示音(音量预览用)
 void audio_out_knock(void);             // 木鱼空腔敲击;连敲替换余音,共用异步输出与静音/音量约束
+void audio_out_on_silent_changed(void); // 静音开关变更通知:静音释放硬件,取消静音恢复环境声
 
 // 合成环境声共用原输出任务，闹铃优先。 / Synthesized ambience shares the worker; alarms take priority.
 typedef enum { AUDIO_SCENE_RAIN=1, AUDIO_SCENE_OCEAN, AUDIO_SCENE_FIRE } audio_scene_t;

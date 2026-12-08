@@ -68,24 +68,38 @@ static void status_publish(const ota_status_t *status, void *user) {
 // Direct drawing avoids 213 styled dot objects competing with the TLS handshake heap.
 static uint32_t s_orbit_colors[ORBIT_N];
 static lv_opa_t s_orbit_opacity[ORBIT_N];
+static lv_point_t s_orbit_pts[ORBIT_N];
+static bool s_orbit_pts_ready;
 static int s_icon_kind;
 static uint32_t s_icon_color;
 static int s_ring_pct, s_orbit_phase;
 
+static void orbit_init_pts(void) {
+    if (s_orbit_pts_ready) return;
+    for (int i = 0; i < ORBIT_N; i++) {
+        float a = -1.57079633f + 6.28318531f * i / ORBIT_N;
+        s_orbit_pts[i].x = OTA_CX + (int)(cosf(a) * ORBIT_R);
+        s_orbit_pts[i].y = OTA_CY + (int)(sinf(a) * ORBIT_R);
+    }
+    s_orbit_pts_ready = true;
+}
+
 static void draw_dot(lv_layer_t *layer, int x, int y, int r, uint32_t color, lv_opa_t opacity) {
+    lv_area_t a = {x-r, y-r, x+r-1, y+r-1};
+    const lv_area_t *clip = &layer->_clip_area;
+    if (a.x2 < clip->x1 || a.x1 > clip->x2 || a.y2 < clip->y1 || a.y1 > clip->y2) return;
     lv_draw_rect_dsc_t d; lv_draw_rect_dsc_init(&d);
     d.radius = LV_RADIUS_CIRCLE; d.bg_color = lv_color_hex(color); d.bg_opa = opacity;
-    lv_area_t a = {x-r, y-r, x+r-1, y+r-1};
     lv_draw_rect(layer, &d, &a);
 }
 
 static void orbit_draw(lv_event_t *e) {
+    orbit_init_pts();
     lv_layer_t *layer = lv_event_get_layer(e);
     lv_area_t bounds; lv_obj_get_coords(lv_event_get_target_obj(e), &bounds);
     for (int i = 0; i < ORBIT_N; i++) {
-        float a = -1.57079633f + 6.28318531f * i / ORBIT_N;
-        draw_dot(layer, bounds.x1 + OTA_CX + (int)(cosf(a) * ORBIT_R),
-                 bounds.y1 + OTA_CY + (int)(sinf(a) * ORBIT_R), 3,
+        draw_dot(layer, bounds.x1 + s_orbit_pts[i].x,
+                 bounds.y1 + s_orbit_pts[i].y, 3,
                  s_orbit_colors[i], s_orbit_opacity[i]);
     }
 }
@@ -138,11 +152,14 @@ static bool orbit_active(ota_state_t state) {
 }
 
 static void orbit_render(ota_state_t state) {
+    orbit_init_pts();
     uint32_t accent = state_color(state);
     int filled = s_ring_pct * ORBIT_N / 100;
     int head = filled > 0 ? filled - 1 : 0;
     int pulse = s_orbit_phase * 2;
     if (pulse > ORBIT_N) pulse = 2 * ORBIT_N - pulse;
+    lv_area_t bounds = {0};
+    if (g_main) lv_obj_get_coords(g_main, &bounds);
     for (int i = 0; i < ORBIT_N; i++) {
         uint32_t col = ORBIT_DIM;
         lv_opa_t opa = LV_OPA_COVER;
@@ -157,10 +174,16 @@ static void orbit_render(ota_state_t state) {
             // 只呼吸已经点亮的末端;不把未下载部分点亮成“假进度”。
             if (filled > 0 && i == head) opa = (lv_opa_t)(128 + pulse * 127 / ORBIT_N);
         }
-        s_orbit_colors[i] = col;
-        s_orbit_opacity[i] = opa;
+        if (s_orbit_colors[i] != col || s_orbit_opacity[i] != opa) {
+            s_orbit_colors[i] = col;
+            s_orbit_opacity[i] = opa;
+            if (g_main) {
+                int px = bounds.x1 + s_orbit_pts[i].x, py = bounds.y1 + s_orbit_pts[i].y;
+                lv_area_t dirty = { px - 4, py - 4, px + 4, py + 4 };
+                lv_obj_invalidate_area(g_main, &dirty);
+            }
+        }
     }
-    lv_obj_invalidate(g_main);
 }
 
 static void orbit_anim_exec(void *o, int32_t phase) {
@@ -286,7 +309,11 @@ static void start_btn(lv_event_t *e) {
     lv_label_set_text(g_pctlbl, "");
     ota_tick();                                      // 先禁用操作,并让快速失败也能重新渲染错误
     const char *url = settings_beta() ? OTA_URL_BETA : OTA_URL_STABLE;
+#ifdef ESP_PLATFORM
+    if (xTaskCreatePinnedToCore(ota_task, "ota", 8192, (void *)url, 3, NULL, 0) != pdPASS) {
+#else
     if (xTaskCreate(ota_task, "ota", 8192, (void *)url, 5, NULL) != pdPASS) {
+#endif
         ota_status_t failed = { .state = OTA_FAIL, .failed_at = OTA_CHECKING, .error = ESP_ERR_NO_MEM };
         portENTER_CRITICAL(&s_mux);
         s_task_alive = false; s_status = failed;
@@ -550,6 +577,6 @@ static void demo_ota_enter(lv_obj_t *parent,unsigned variant){demo_ota_variant=v
 static void demo_ota_frame(uint32_t elapsed) {
     ota_status_t sample={.state=demo_ota_variant?OTA_RUNNING:OTA_IDLE,.pct=15+(int)(elapsed/100),.version="DEMO"};
     ota_render_status(sample);stop_arrow_anim();stop_orbit_anim();
-    if(demo_ota_variant){s_orbit_phase=(int)(elapsed/15)%360;orbit_render(sample.state);lv_obj_invalidate(g_main);}
+    if(demo_ota_variant){s_orbit_phase=(int)(elapsed/15)%ORBIT_N;orbit_render(sample.state);}
 }
 const demo_page_t demo_ota={.count=2,.enter=demo_ota_enter,.frame=demo_ota_frame,.exit=ota_exit};

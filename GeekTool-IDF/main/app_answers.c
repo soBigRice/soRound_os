@@ -6,6 +6,7 @@
 #include "lvgl_compat.h"
 #include "settings.h"
 #include "esp_random.h"
+#include "src/misc/lv_text_private.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -19,7 +20,7 @@ LV_FONT_DECLARE(font_location_24);
 
 static lv_obj_t *g_cover, *g_reading, *g_answer, *g_page, *g_hint, *g_action, *g_action_label;
 static bool s_visible, s_turning, s_first, s_changed, s_waiting, s_pending_start, s_online, s_opened;
-static uint32_t s_at, s_elapsed;
+static uint32_t s_at, s_elapsed, s_prev_elapsed;
 static uint32_t s_token, s_wait_at;
 static unsigned s_pages, s_pending;
 static int s_last;
@@ -77,7 +78,7 @@ static void start_turn(lv_event_t *event) {
     s_reason = answers_fetch_begin(&s_token);
     s_pending_start=s_reason==ANSWER_FETCH_BUSY;
     s_waiting = s_reason == ANSWER_FETCH_LOADING || s_pending_start; s_wait_at = lv_tick_get();
-    s_elapsed = 0; s_at = lv_tick_get();
+    s_elapsed = 0; s_prev_elapsed = UINT32_MAX; s_at = lv_tick_get();
     if (s_pages == 9999) s_pages = 0;
     lv_obj_add_state(g_action, LV_STATE_DISABLED);
     lv_obj_add_state(g_action_label, LV_STATE_DISABLED);
@@ -87,13 +88,9 @@ static void start_turn(lv_event_t *event) {
 
 static bool remote_fits(const char *value) {
     if (!value[0]) return false;
-    const unsigned char *p = (const unsigned char *)value;
-    while (*p) {
-        uint32_t cp = *p++; unsigned extra = 0;
-        if (cp >= 0xf0) { cp &= 7; extra = 3; }
-        else if (cp >= 0xe0) { cp &= 15; extra = 2; }
-        else if (cp >= 0xc0) { cp &= 31; extra = 1; }
-        for (unsigned i = 0; i < extra; ++i) cp = (cp << 6) | (*p++ & 63);
+    uint32_t offset = 0;
+    while (value[offset]) {
+        uint32_t cp = lv_text_encoded_next(value, &offset);
         lv_font_glyph_dsc_t glyph;
         if (!lv_font_get_glyph_dsc(&font_answer_32, &glyph, cp, 0) || glyph.is_placeholder) return false;
     }
@@ -138,19 +135,22 @@ static void answers_tick(void) {
     s_elapsed += delta > TURN_MS - s_elapsed ? TURN_MS - s_elapsed : delta;
     // Hold at the page edge while HTTP is pending; never replace an answer after it has appeared.
     if (s_waiting && s_elapsed >= HALF_TURN_MS) s_elapsed = HALF_TURN_MS - 1;
-    if (s_elapsed < HALF_TURN_MS) {
-        if (s_first) {
-            lv_obj_set_style_transform_scale_x(g_cover, 256 - 220 * s_elapsed / HALF_TURN_MS, 0);
+    if (s_elapsed != s_prev_elapsed) {
+        s_prev_elapsed = s_elapsed;
+        if (s_elapsed < HALF_TURN_MS) {
+            if (s_first) {
+                lv_obj_set_style_transform_scale_x(g_cover, 256 - 220 * s_elapsed / HALF_TURN_MS, 0);
+            } else {
+                lv_obj_set_style_opa(g_reading, 255 - 255 * s_elapsed / HALF_TURN_MS, 0);
+                lv_obj_set_style_translate_y(g_reading, -(int)(8 * s_elapsed / HALF_TURN_MS), 0);
+            }
         } else {
-            lv_obj_set_style_opa(g_reading, 255 - 255 * s_elapsed / HALF_TURN_MS, 0);
-            lv_obj_set_style_translate_y(g_reading, -(int)(8 * s_elapsed / HALF_TURN_MS), 0);
+            if (!s_changed) apply_answer();
+            ui_obj_set_hidden(g_cover, true); ui_obj_set_hidden(g_reading, false);
+            unsigned phase = s_elapsed - HALF_TURN_MS;
+            lv_obj_set_style_opa(g_reading, 255 * phase / HALF_TURN_MS, 0);
+            lv_obj_set_style_translate_y(g_reading, 8 - 8 * phase / HALF_TURN_MS, 0);
         }
-    } else {
-        if (!s_changed) apply_answer();
-        ui_obj_set_hidden(g_cover, true); ui_obj_set_hidden(g_reading, false);
-        unsigned phase = s_elapsed - HALF_TURN_MS;
-        lv_obj_set_style_opa(g_reading, 255 * phase / HALF_TURN_MS, 0);
-        lv_obj_set_style_translate_y(g_reading, 8 - 8 * phase / HALF_TURN_MS, 0);
     }
     if (s_elapsed < TURN_MS) return;
     s_turning = false; s_last = s_online ? -1 : (int)s_pending;
@@ -173,7 +173,7 @@ static void answers_visibility(bool visible) {
 }
 
 static void answers_enter(lv_obj_t *parent) {
-    s_last = -1; s_pages = 0; s_elapsed = 0;
+    s_last = -1; s_pages = 0; s_elapsed = 0; s_prev_elapsed = UINT32_MAX;
     s_turning = s_changed = s_waiting = s_pending_start = s_online = s_opened = false;
     s_previous = (answer_response_t){0}; s_visible = true; s_at = lv_tick_get();
     buttons_reset_control();
@@ -228,10 +228,19 @@ const app_t app_answers = {
 };
 
 // 拍摄用RAM视图；不触发真实操作。/ RAM-only filming adapter; no real actions.
-static void demo_answers_enter(lv_obj_t *parent,unsigned variant){(void)variant;answers_enter(parent);}
+static int demo_answers_last_item;
+static void demo_answers_enter(lv_obj_t *parent,unsigned variant){(void)variant;demo_answers_last_item=-1;answers_enter(parent);}
 static void demo_answers_frame(uint32_t elapsed) {
     bool opened=elapsed>=1000;ui_obj_set_hidden(g_cover,opened);ui_obj_set_hidden(g_reading,!opened);
-    if(opened){unsigned item=(elapsed/2200)%ANSWER_COUNT;lv_label_set_text(g_answer,settings_lang()?ANSWERS[item].zh:ANSWERS[item].en);lv_obj_update_layout(g_answer);lv_obj_set_pos(g_answer,7,126-lv_obj_get_height(g_answer)/2);lv_label_set_text(g_page,"PAGE 01 / DEMO");lv_label_set_text(g_action_label,text("OPEN A PAGE","翻开一页"));}
+    if(opened){
+        int item=(int)((elapsed/2200)%ANSWER_COUNT);
+        if(item!=demo_answers_last_item){
+            demo_answers_last_item=item;
+            lv_label_set_text(g_answer,settings_lang()?ANSWERS[item].zh:ANSWERS[item].en);
+            lv_obj_update_layout(g_answer);lv_obj_set_pos(g_answer,7,126-lv_obj_get_height(g_answer)/2);
+            lv_label_set_text(g_page,"PAGE 01 / DEMO");lv_label_set_text(g_action_label,text("OPEN A PAGE","翻开一页"));
+        }
+    }
 }
 static void demo_answers_exit(void){s_visible=s_turning=s_waiting=s_pending_start=false;g_cover=g_reading=g_answer=g_page=g_hint=g_action=g_action_label=NULL;}
 const demo_page_t demo_answers={.count=1,.enter=demo_answers_enter,.frame=demo_answers_frame,.exit=demo_answers_exit};

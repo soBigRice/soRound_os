@@ -13,3 +13,7 @@ static inline void ui_bg_color(lv_obj_t *o, uint32_t color) {
 static inline void ui_bg_opa(lv_obj_t *o, lv_opa_t opa) {
     if (lv_obj_get_style_bg_opa(o, 0) != opa) lv_obj_set_style_bg_opa(o, opa, 0);
 }
+static inline void ui_text_color(lv_obj_t *o, uint32_t color) {
+    if (!lv_color_eq(lv_obj_get_style_text_color(o, 0), lv_color_hex(color)))
+        lv_obj_set_style_text_color(o, lv_color_hex(color), 0);
+}

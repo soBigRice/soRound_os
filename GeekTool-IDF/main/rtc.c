@@ -40,15 +40,24 @@ bool rtc_sync_to_system(void) {
     if (!rd(0x04, b, 7)) return false;
     if (b[0] & 0x80) { ESP_LOGW(TAG, "OS set — time invalid"); return false; }   // 掉电过,没有有效时间
     struct tm tm = { 0 };
-    tm.tm_sec  = b2d(b[0] & 0x7f);
-    tm.tm_min  = b2d(b[1] & 0x7f);
-    tm.tm_hour = b2d(b[2] & 0x3f);
-    tm.tm_mday = b2d(b[3] & 0x3f);
+    int sec  = b2d(b[0] & 0x7f);
+    int min  = b2d(b[1] & 0x7f);
+    int hour = b2d(b[2] & 0x3f);
+    int mday = b2d(b[3] & 0x3f);
+    int mon  = b2d(b[5] & 0x1f);
+    int year = b2d(b[6]) + 100;            // 2000+yy → 自 1900 的年数
+    if (sec > 59 || min > 59 || hour > 23 || mday < 1 || mday > 31 || mon < 1 || mon > 12 || year < 124)
+        return false;                      // BCD 越界或 < 2024 视为无效
+    tm.tm_sec  = sec;
+    tm.tm_min  = min;
+    tm.tm_hour = hour;
+    tm.tm_mday = mday;
     tm.tm_wday = b[4] & 0x07;
-    tm.tm_mon  = b2d(b[5] & 0x1f) - 1;
-    tm.tm_year = b2d(b[6]) + 100;            // 2000+yy → 自 1900 的年数
-    if (tm.tm_year < 124) return false;       // < 2024 视为没设过
+    tm.tm_mon  = mon - 1;
+    tm.tm_year = year;
+    tm.tm_isdst = -1;
     time_t t = mktime(&tm);                    // 按 TZ(CST-8)把本地时间转 epoch
+    if (t == (time_t)-1) return false;
     struct timeval tv = { .tv_sec = t, .tv_usec = 0 };
     settimeofday(&tv, NULL);
     ESP_LOGI(TAG, "restored %04d-%02d-%02d %02d:%02d:%02d",

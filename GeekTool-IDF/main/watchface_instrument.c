@@ -75,8 +75,7 @@ static void radar(const wfs_draw_t *d, const watchface_data_t *data) {
     wfs_text(d, seconds, 233, 366, 10, 0x52735b, 3);
 }
 
-static wfs_point_t rotate_local(wfs_point_t point, float cx, float cy, float angle) {
-    float sine = sinf(angle), cosine = cosf(angle);
+static wfs_point_t rotate_sc(wfs_point_t point, float cx, float cy, float sine, float cosine) {
     return (wfs_point_t){cx + point.x * cosine - point.y * sine,
                          cy + point.x * sine + point.y * cosine};
 }
@@ -88,12 +87,12 @@ static wfs_point_t cubic_point(wfs_point_t a, wfs_point_t b, wfs_point_t c,
                          u * u * u * a.y + 3 * u * u * t * b.y + 3 * u * t * t * c.y + t * t * t * e.y};
 }
 
-static void reel_curve(const wfs_draw_t *d, float cx, float cy, float angle,
+static void reel_curve(const wfs_draw_t *d, float cx, float cy, float sine, float cosine,
                        wfs_point_t a, wfs_point_t b, wfs_point_t c, wfs_point_t e) {
     // 原稿三次曲线固定分成32段，保留控制点与卷盘相位。 / Preserve cubic control points and reel phase with 32 segments.
-    wfs_point_t previous = rotate_local(a, cx, cy, angle);
+    wfs_point_t previous = rotate_sc(a, cx, cy, sine, cosine);
     for (int i = 1; i <= 32; ++i) {
-        wfs_point_t next = rotate_local(cubic_point(a, b, c, e, i / 32.0f), cx, cy, angle);
+        wfs_point_t next = rotate_sc(cubic_point(a, b, c, e, i / 32.0f), cx, cy, sine, cosine);
         wfs_bar(d, previous.x, previous.y, next.x, next.y, 1.5f, 0xc2bba5);
         previous = next;
     }
@@ -105,23 +104,25 @@ static void reel(const wfs_draw_t *d, float cx, float cy, float rotation) {
     wfs_circle(d, cx, cy, 58, 0.7f, 0x3f3d34);
     for (int spoke = 0; spoke < 3; ++spoke) {
         float angle = rotation + spoke * WFI_PI * 2 / 3;
-        reel_curve(d, cx, cy, angle, (wfs_point_t){-6, -17}, (wfs_point_t){-11, -29},
+        float sine = sinf(angle), cosine = cosf(angle);
+        reel_curve(d, cx, cy, sine, cosine, (wfs_point_t){-6, -17}, (wfs_point_t){-11, -29},
                    (wfs_point_t){-9, -49}, (wfs_point_t){0, -51});
-        reel_curve(d, cx, cy, angle, (wfs_point_t){0, -51}, (wfs_point_t){14, -51},
+        reel_curve(d, cx, cy, sine, cosine, (wfs_point_t){0, -51}, (wfs_point_t){14, -51},
                    (wfs_point_t){23, -38}, (wfs_point_t){14, -24});
-        wfs_point_t a = rotate_local((wfs_point_t){14, -24}, cx, cy, angle);
-        wfs_point_t b = rotate_local((wfs_point_t){7, -13}, cx, cy, angle);
+        wfs_point_t a = rotate_sc((wfs_point_t){14, -24}, cx, cy, sine, cosine);
+        wfs_point_t b = rotate_sc((wfs_point_t){7, -13}, cx, cy, sine, cosine);
         wfs_bar(d, a.x, a.y, b.x, b.y, 1.5f, 0xc2bba5);
         // 仅完整路径两端圆帽，内部曲线分段保持平端。 / Round only the complete path ends, not each curve segment.
-        wfs_point_t first = rotate_local((wfs_point_t){-6, -17}, cx, cy, angle);
+        wfs_point_t first = rotate_sc((wfs_point_t){-6, -17}, cx, cy, sine, cosine);
         wfs_disc(d, first.x, first.y, 0.75f, 0xc2bba5);
         wfs_disc(d, b.x, b.y, 0.75f, 0xc2bba5);
     }
     wfs_circle(d, cx, cy, 16, 1.25f, 0xc2bba5);
-    wfs_point_t a = rotate_local((wfs_point_t){-5, 0}, cx, cy, rotation);
-    wfs_point_t b = rotate_local((wfs_point_t){5, 0}, cx, cy, rotation);
-    wfs_point_t c = rotate_local((wfs_point_t){0, -5}, cx, cy, rotation);
-    wfs_point_t e = rotate_local((wfs_point_t){0, 5}, cx, cy, rotation);
+    float rs = sinf(rotation), rc = cosf(rotation);
+    wfs_point_t a = rotate_sc((wfs_point_t){-5, 0}, cx, cy, rs, rc);
+    wfs_point_t b = rotate_sc((wfs_point_t){5, 0}, cx, cy, rs, rc);
+    wfs_point_t c = rotate_sc((wfs_point_t){0, -5}, cx, cy, rs, rc);
+    wfs_point_t e = rotate_sc((wfs_point_t){0, 5}, cx, cy, rs, rc);
     wfs_bar(d, a.x, a.y, b.x, b.y, 1.1f, 0xc2bba5);
     wfs_bar(d, c.x, c.y, e.x, e.y, 1.1f, 0xc2bba5);
 }
@@ -155,25 +156,26 @@ static void tape(const wfs_draw_t *d, const watchface_data_t *data) {
     wfs_text(d, "TIME IN MOTION", 233, 400, 8, 0x646450, 2.6f);
 }
 
-static wfs_point_t rotate_blade(wfs_point_t point, float angle) {
+static wfs_point_t rotate_blade_sc(wfs_point_t point, float sine, float cosine) {
     point.x -= 233;
     point.y -= 233;
-    return rotate_local(point, 233, 233, angle);
+    return rotate_sc(point, 233, 233, sine, cosine);
 }
 
 static void iris_blade(const wfs_draw_t *d, int index) {
     wfs_geometry_t *cache=wfs_geometry_cache();wfs_point_t fallback[36];
     wfs_point_t *points=cache?cache->iris[index]:fallback;
-    float angle = index * WFI_PI / 4;
     if(!cache || !(cache->iris_ready&(1u<<index))){
+        float angle = index * WFI_PI / 4;
+        float sine = sinf(angle), cosine = cosf(angle);
         for (int i = 0; i <= 32; ++i) {
             wfs_point_t p = cubic_point((wfs_point_t){233, 35}, (wfs_point_t){296, 35},
                                         (wfs_point_t){350, 65}, (wfs_point_t){382, 108}, i / 32.0f);
-            points[i] = rotate_blade(p, angle);
+            points[i] = rotate_blade_sc(p, sine, cosine);
         }
-        points[33] = rotate_blade((wfs_point_t){340, 191}, angle);
-        points[34] = rotate_blade((wfs_point_t){307, 140}, angle);
-        points[35] = rotate_blade((wfs_point_t){159, 140}, angle);
+        points[33] = rotate_blade_sc((wfs_point_t){340, 191}, sine, cosine);
+        points[34] = rotate_blade_sc((wfs_point_t){307, 140}, sine, cosine);
+        points[35] = rotate_blade_sc((wfs_point_t){159, 140}, sine, cosine);
         if(cache)cache->iris_ready|=(uint16_t)(1u<<index);
     }
     wfs_poly(d, points, 36, index % 2 == 0 ? 0x24211c : 0x1b1a17);

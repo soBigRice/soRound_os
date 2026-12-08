@@ -211,11 +211,11 @@ static void moon_gate(const wfs_draw_t *d, const watchface_data_t *data)
     date(d, data, 425, 0x93b4ba);
 }
 
-static wfs_point_t ellipse(float turn, float rotation)
+static wfs_point_t ellipse_sc(float turn, float sin_a, float cos_a)
 {
-    float angle = turn * ATELIER_TAU, a = rotation * ATELIER_TAU;
+    float angle = turn * ATELIER_TAU;
     float x = cosf(angle) * 126, y = sinf(angle) * 67;
-    return (wfs_point_t){286 + x * cosf(a) - y * sinf(a), 240 + x * sinf(a) + y * cosf(a)};
+    return (wfs_point_t){286 + x * cos_a - y * sin_a, 240 + x * sin_a + y * cos_a};
 }
 
 static void orrery(const wfs_draw_t *d, const watchface_data_t *data)
@@ -228,13 +228,14 @@ static void orrery(const wfs_draw_t *d, const watchface_data_t *data)
     // 64段有界轨道不申请缓存；三颗星编码时分秒，不代表天体位置。
     // Sixty-four bounded segments need no cache; three planets encode clock time rather than celestial positions.
     for (int ring = 0; ring < 3; ++ring) {
-        float rotation = (ring - 1) / 6.0f;
-        wfs_point_t previous = ellipse(0, rotation);
+        float a = ((ring - 1) / 6.0f) * ATELIER_TAU;
+        float sin_a = sinf(a), cos_a = cosf(a);
+        wfs_point_t previous = ellipse_sc(0, sin_a, cos_a);
         for (int n = 1; n <= 64; ++n) {
-            wfs_point_t next = ellipse(n / 64.0f, rotation);
+            wfs_point_t next = ellipse_sc(n / 64.0f, sin_a, cos_a);
             wfs_bar(d, previous.x, previous.y, next.x, next.y, 1.2f, track[ring]);previous = next;
         }
-        wfs_point_t p = ellipse(progress[ring], rotation);
+        wfs_point_t p = ellipse_sc(progress[ring], sin_a, cos_a);
         wfs_disc(d, p.x, p.y, ring == 2 ? 4 : 7, color[ring]);
     }
     wfs_disc(d, 286, 240, 12, 0xe0d9bf);

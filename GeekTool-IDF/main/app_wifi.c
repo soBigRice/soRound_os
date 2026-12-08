@@ -15,6 +15,11 @@
 #include <stdio.h>
 #include <ctype.h>
 #include <sys/time.h>
+#ifndef ESP_PLATFORM
+#ifndef WIFI_REASON_ASSOC_LEAVE
+#define WIFI_REASON_ASSOC_LEAVE 8
+#endif
+#endif
 static const char *TAG="wifi";
 #define SCAN_MAX 20
 #define CONNECT_TMO 15000
@@ -23,8 +28,12 @@ static lv_obj_t *dlg,*pwd_ta,*kb,*pwd_hint,*pwd_visibility;
 static char sel_ssid[33];
 static wifi_auth_mode_t sel_auth=WIFI_AUTH_WPA2_PSK;
 static volatile bool s_inited,s_scanning,s_scan_done,s_connecting,s_got_ip,s_disconnected,s_suppress_rc;
-static volatile bool s_wifi_on=true,s_scan_want;
+static volatile bool s_wifi_on=true,s_scan_want,s_ignore_assoc_leave;
 static volatile uint8_t s_disconnect_reason;
+#ifdef ESP_PLATFORM
+static esp_timer_handle_t s_rtc_sync_timer;
+static void rtc_sync_timer_cb(void *arg) { (void)arg; rtc_save_from_system(); }
+#endif
 static int s_scan_tries;
 static uint32_t connect_start,s_ui_at;
 enum { WIFI_IDLE,WIFI_CONNECT_FAILED,WIFI_CONNECT_TIMEOUT,WIFI_START_FAILED };
@@ -54,13 +63,20 @@ static void wifi_evt(void *arg, esp_event_base_t base, int32_t id, void *data) {
         } else if (id == WIFI_EVENT_STA_STOP) {
             s_got_ip = false;
         } else if (id == WIFI_EVENT_STA_DISCONNECTED) {
+            uint8_t reason = data ? ((wifi_event_sta_disconnected_t *)data)->reason : 0;
+            // 主动切换 AP 时 esp_wifi_disconnect() 会异步投递旧连接的 ASSOC_LEAVE，忽略它避免误判新连接失败。
+            if (s_ignore_assoc_leave && reason == WIFI_REASON_ASSOC_LEAVE) {
+                s_ignore_assoc_leave = false;
+                return;
+            }
             s_got_ip = false;
             s_disconnected = true;
-            if(data)s_disconnect_reason=((wifi_event_sta_disconnected_t *)data)->reason;
+            if (data) s_disconnect_reason = reason;
             // 掉线自动重连;但开关关闭、或正在/将要扫描时不抢射频
             if (s_wifi_on && !s_suppress_rc && !s_scan_want && !s_scanning) esp_wifi_connect();
         }
     } else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
+        s_ignore_assoc_leave = false;
         s_got_ip = true;
         // Do not spend SNTP's first request/backoff before DHCP is ready.
         if(s_sntp_started)esp_sntp_restart();
@@ -70,7 +86,14 @@ static void wifi_evt(void *arg, esp_event_base_t base, int32_t id, void *data) {
     }
 }
 
-static void on_time_sync(struct timeval *tv) { (void)tv; rtc_save_from_system(); }   // SNTP 校时回调
+static void on_time_sync(struct timeval *tv) {
+    (void)tv;
+#ifdef ESP_PLATFORM
+    // SNTP 回调在 lwIP tcpip_thread 上运行，把 I2C 写 RTC 移到 esp_timer 任务避免阻塞网络栈。
+    if (s_rtc_sync_timer) { (void)esp_timer_start_once(s_rtc_sync_timer, 0); return; }
+#endif
+    rtc_save_from_system();
+}   // SNTP 校时回调
 
 /* 一次性初始化协议栈(nvs 已在 main 里 init)。多次进入 app 只初始化一次。 */
 static void wifi_svc_init(void) {
@@ -85,6 +108,12 @@ static void wifi_svc_init(void) {
     ESP_ERROR_CHECK(esp_wifi_set_storage(WIFI_STORAGE_FLASH));   // ★凭据写 NVS,重启/重烧后还在
     ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
     // Configure before starting Wi-Fi: a fast GOT_IP may arrive immediately.
+#ifdef ESP_PLATFORM
+    if (!s_rtc_sync_timer) {
+        const esp_timer_create_args_t targs = { .callback = rtc_sync_timer_cb, .name = "rtc_sync" };
+        (void)esp_timer_create(&targs, &s_rtc_sync_timer);
+    }
+#endif
     esp_sntp_setoperatingmode(ESP_SNTP_OPMODE_POLL);
     esp_sntp_setservername(0,"pool.ntp.org");
     sntp_set_time_sync_notification_cb(on_time_sync);
@@ -96,15 +125,22 @@ static void wifi_svc_init(void) {
 
 
 static void set_status(const char *text,uint32_t color) {
-    if(g_status){lv_label_set_text(g_status,text);lv_obj_set_style_text_color(g_status,lv_color_hex(color),0);}
+    if(!g_status)return;
+    if(strcmp(lv_label_get_text(g_status),text)!=0)lv_label_set_text(g_status,text);
+    lv_color_t c=lv_color_hex(color);
+    if(!lv_color_eq(lv_obj_get_style_text_color(g_status,0),c))lv_obj_set_style_text_color(g_status,c,0);
 }
 static void scan_state(void) {
     if(!g_scan)return;
     bool busy=s_scan_want || s_scanning || s_connecting;
-    if(!s_wifi_on || busy)lv_obj_add_state(g_scan,LV_STATE_DISABLED);
-    else lv_obj_remove_state(g_scan,LV_STATE_DISABLED);
-    lv_label_set_text(lv_obj_get_child(g_scan,0),wifi_word(busy?"扫描中":"重新扫描",busy?"Scanning":"Refresh"));
-    if(s_connecting)lv_label_set_text(lv_obj_get_child(g_scan,0),wifi_word("连接中","Connecting"));
+    bool disable=!s_wifi_on || busy;
+    if(lv_obj_has_state(g_scan,LV_STATE_DISABLED)!=disable) {
+        if(disable)lv_obj_add_state(g_scan,LV_STATE_DISABLED);
+        else lv_obj_remove_state(g_scan,LV_STATE_DISABLED);
+    }
+    const char *lbl=s_connecting?wifi_word("连接中","Connecting"):wifi_word(busy?"扫描中":"重新扫描",busy?"Scanning":"Refresh");
+    lv_obj_t *child=lv_obj_get_child(g_scan,0);
+    if(strcmp(lv_label_get_text(child),lbl)!=0)lv_label_set_text(child,lbl);
 }
 static void request_scan(void) {
     if(!s_wifi_on || s_connecting || s_scan_want || s_scanning)return;
@@ -122,13 +158,17 @@ static void start_connect(const char *ssid,const char *pass) {
     wifi_config_t wc={0};size_t n=strlen(ssid);if(n>32)n=32;memcpy(wc.sta.ssid,ssid,n);
     n=pass?strlen(pass):0;if(n>64)return;if(n)memcpy(wc.sta.password,pass,n);
     esp_wifi_scan_stop();s_scan_want=s_scanning=s_scan_done=false;
+    wifi_ap_record_t cur_ap;
+    bool was_connected=esp_wifi_sta_get_ap_info(&cur_ap)==ESP_OK;
+    s_ignore_assoc_leave=was_connected;
     s_suppress_rc=true;esp_wifi_disconnect();
     esp_err_t configured=esp_wifi_set_config(WIFI_IF_STA,&wc);s_suppress_rc=false;
     if(configured!=ESP_OK) {
+        s_ignore_assoc_leave=false;
         s_connecting=false;s_result=WIFI_START_FAILED;update_connection();scan_state();return;
     }
     connect_state();
-    if(esp_wifi_connect()!=ESP_OK){s_connecting=false;s_result=WIFI_START_FAILED;update_connection();scan_state();}
+    if(esp_wifi_connect()!=ESP_OK){s_ignore_assoc_leave=false;s_connecting=false;s_result=WIFI_START_FAILED;update_connection();scan_state();}
     ESP_LOGI(TAG,"connecting to %s",ssid);
 }
 static void reconnect_saved(const char *ssid) {
@@ -293,7 +333,9 @@ static void render_rows(void *arg) {
 static void wifi_populate(void) {
     if(!g_list)return;
     s_row_count=0;
-    wifi_ap_record_t recs[SCAN_MAX];uint16_t n=SCAN_MAX;
+    // 移出 LVGL 栈，避免在 9KB UI 栈上分配 ~2KB 扫描结果数组。
+    static wifi_ap_record_t recs[SCAN_MAX];
+    uint16_t n=SCAN_MAX;
     esp_err_t result=esp_wifi_scan_get_ap_records(&n,recs);
     if(result!=ESP_OK){n=0;esp_wifi_clear_ap_list();}
     for(unsigned i=0;i<n;++i) {
@@ -317,9 +359,19 @@ static void current_click(lv_event_t *e) {
         }
     }
 }
+static bool wifi_ready_ap(wifi_ap_record_t *ap_out) {
+    if(!s_wifi_on || !s_got_ip)return false;
+    wifi_ap_record_t tmp;
+    wifi_ap_record_t *ap=ap_out?ap_out:&tmp;
+    esp_netif_t *netif=esp_netif_get_handle_from_ifkey("WIFI_STA_DEF");
+    esp_netif_ip_info_t ip;
+    return netif && esp_netif_is_netif_up(netif) &&
+        esp_wifi_sta_get_ap_info(ap)==ESP_OK &&
+        esp_netif_get_ip_info(netif,&ip)==ESP_OK && ip.ip.addr!=0;
+}
 static void update_connection(void) {
     if(!g_current)return;
-    wifi_ap_record_t ap;bool connected=wifi_service_ready() && esp_wifi_sta_get_ap_info(&ap)==ESP_OK;
+    wifi_ap_record_t ap;bool connected=wifi_ready_ap(&ap);
     char name[33],detail[100];uint32_t color=CONTROL_GRAY;
     if(!s_wifi_on){snprintf(name,sizeof name,"%s",wifi_word("Wi-Fi已关闭","Wi-Fi is off"));snprintf(detail,sizeof detail,"%s",wifi_word("开启后自动连接","Enable to connect"));}
     else if(connected){copy_ssid(name,ap.ssid);snprintf(detail,sizeof detail,wifi_word("已连接 · %d dBm","Connected · %d dBm"),ap.rssi);color=CONTROL_WHITE;s_result=WIFI_IDLE;}
@@ -338,14 +390,15 @@ static void update_connection(void) {
     s_ui_connected=connected;
     if(changed){lv_label_set_text(g_ssid,name);if(s_have_scan)queue_rows();}
     if(strcmp(lv_label_get_text(g_detail),detail))lv_label_set_text(g_detail,detail);
-    lv_obj_set_style_text_color(g_detail,lv_color_hex(color),0);
+    lv_color_t c=lv_color_hex(color);
+    if(!lv_color_eq(lv_obj_get_style_text_color(g_detail,0),c))lv_obj_set_style_text_color(g_detail,c,0);
     scan_state();
 }
 void wifi_service_set_enabled(bool on) {
     if(!s_inited)wifi_svc_init();
     s_wifi_on=on;
-    if(on){s_suppress_rc=false;s_result=WIFI_IDLE;s_disconnect_reason=0;wifi_config_t wc;if(esp_wifi_get_config(WIFI_IF_STA,&wc)==ESP_OK && wc.sta.ssid[0])esp_wifi_connect();}
-    else {s_scan_want=s_scanning=s_scan_done=s_connecting=false;s_suppress_rc=true;s_got_ip=false;
+    if(on){s_suppress_rc=false;s_ignore_assoc_leave=false;s_result=WIFI_IDLE;s_disconnect_reason=0;wifi_config_t wc;if(esp_wifi_get_config(WIFI_IF_STA,&wc)==ESP_OK && wc.sta.ssid[0])esp_wifi_connect();}
+    else {s_scan_want=s_scanning=s_scan_done=s_connecting=false;s_suppress_rc=true;s_ignore_assoc_leave=false;s_got_ip=false;
         esp_wifi_scan_stop();esp_wifi_disconnect();close_dialog();if(g_list)lv_obj_clean(g_list);
     }
     if(g_sw){if(on)lv_obj_add_state(g_sw,LV_STATE_CHECKED);else lv_obj_remove_state(g_sw,LV_STATE_CHECKED);}
@@ -353,15 +406,7 @@ void wifi_service_set_enabled(bool on) {
 }
 bool wifi_service_enabled(void){return s_wifi_on;}
 bool wifi_service_initialized(void){return s_inited;}
-bool wifi_service_ready(void) {
-    if(!s_wifi_on || !s_got_ip)return false;
-    wifi_ap_record_t ap;
-    esp_netif_t *netif=esp_netif_get_handle_from_ifkey("WIFI_STA_DEF");
-    esp_netif_ip_info_t ip;
-    return netif && esp_netif_is_netif_up(netif) &&
-        esp_wifi_sta_get_ap_info(&ap)==ESP_OK &&
-        esp_netif_get_ip_info(netif,&ip)==ESP_OK && ip.ip.addr!=0;
-}
+bool wifi_service_ready(void) { return wifi_ready_ap(NULL); }
 static void wifi_sw_cb(lv_event_t *e) {
     bool on=lv_obj_has_state(lv_event_get_target_obj(e),LV_STATE_CHECKED);wifi_service_set_enabled(on);
     if(on)request_scan();else set_status(wifi_word("无线网络已关闭","Wireless is off"),CONTROL_GRAY);

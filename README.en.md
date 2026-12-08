@@ -114,9 +114,10 @@ screen or PWR key, with an explicit fallback label when requests fail.
   dot-matrix elements and restrained colors for weather icons.
 - Radial launcher, quick panel, lock-screen watch faces, brightness, volume, always-on
   display and persistent settings in NVS.
-- **26 apps in the current source:** Wi-Fi, I2C scan, System info, Weather, Calendar, Timer, Stopwatch,
+- **27 apps in the current source:** Wi-Fi, I2C scan, System info, Weather, Calendar, Timer, Stopwatch,
   Settings, OTA updates, Audio visualizer, Level, Maze, Fluid, Dice & coin, Bluetooth
-  remote (mouse / slides / music), Digital twin, Book of Answers, Horoscope, Wooden Fish, Pixels, Garden, Focus, Voice Capsules, Watch Faces, Stocks and Mimi.
+  remote (mouse / slides / music), Digital twin, Book of Answers, Horoscope, Wooden Fish, Pixels, Garden, Focus, Voice Capsules, Watch Faces, Stocks, Mimi and Instruments.
+  [Instruments](./GeekTool-IDF/VEHICLE_UI.md) is a local development feature with Redline and Cold Light demos and a Horizon that reads the onboard IMU after stationary zeroing.
   [Custom Stocks](./GeekTool-IDF/STOCKS.md) was added locally on 2026-11-03: the default quote overview shows three rows at once and scrolls through up to eight saved symbols. Every row shows price, change, source currency/time and its own stale state; refresh covers the entire watchlist, including offscreen symbols. Market selection supports SH, SZ, HK and US inputs. It was installed in this device's authorized combined build and passed startup checks; live quotes and interaction await acceptance. It is included in stable v1.9.3.
   [Mimi](./GeekTool-IDF/MIMI.md) fills the round screen, with 25 eye expressions, 14 body animations, tap/stroke reactions and sleep/wake behavior; holding reveals Back. This full-screen revision was installed in the same combined build and passed startup checks. It is included in stable v1.9.3; device appearance, feel and smoothness await acceptance.
   [Pixel Field](./GeekTool-IDF/PIXELS_UI.md) is included in beta.33; physical-device acceptance remains pending.

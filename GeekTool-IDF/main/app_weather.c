@@ -87,7 +87,11 @@ static void start_fetch(void) {
         s_request.lat=wx_locations[selected].lat_e5;s_request.lon=wx_locations[selected].lon_e5;
     }
     portEXIT_CRITICAL(&s_lock);
+#ifdef ESP_PLATFORM
+    if(online && xTaskCreatePinnedToCore(wx_task,"wx",8192,NULL,2,NULL,0)!=pdPASS) {
+#else
     if(online && xTaskCreate(wx_task,"wx",8192,NULL,5,NULL)!=pdPASS) {
+#endif
         portENTER_CRITICAL(&s_lock);s_task_alive=false;s_state=WX_FAIL;++s_revision;portEXIT_CRITICAL(&s_lock);
     }
 }
@@ -110,10 +114,10 @@ static bool select_location(uint16_t index) {
     portENTER_CRITICAL(&s_lock);++s_generation;++s_revision;s_state=WX_IDLE;s_last_fetch=0;portEXIT_CRITICAL(&s_lock);
     s_ui.has_data=false;lv_obj_invalidate(s_ui.icon);lv_obj_invalidate(s_ui.temperature);
     weather_details_reset(&s_details);
-    s_choosing=false;ui_obj_set_hidden(s_content,false);city_title();start_fetch();return true;
+    s_choosing=false;display_weather_mode(true);ui_obj_set_hidden(s_content,false);city_title();start_fetch();return true;
 }
 static void choose_location(lv_event_t *e) {
-    (void)e;s_choosing=true;weather_details_visibility(&s_details,false);ui_obj_set_hidden(s_content,true);weather_location_ui_open(s_parent,select_location);
+    (void)e;s_choosing=true;display_weather_mode(false);weather_details_visibility(&s_details,false);ui_obj_set_hidden(s_content,true);weather_location_ui_open(s_parent,select_location);
 }
 static void retry(lv_event_t *e) {(void)e;start_fetch();}
 static void weather_build(lv_obj_t *parent) {
@@ -129,26 +133,32 @@ static void weather_build(lv_obj_t *parent) {
 }
 static void weather_enter(lv_obj_t *parent) {
     weather_build(parent);
-    start_fetch();
+    portENTER_CRITICAL(&s_lock);
+    bool fresh=s_state==WX_OK && s_last_fetch &&
+               ((uint32_t)(esp_timer_get_time()/1000)-s_last_fetch<20u*60*1000);
+    portEXIT_CRITICAL(&s_lock);
+    if(!fresh)start_fetch();
 }
 static void weather_tick(void) {
     weather_poll();
+    weather_data_t data;
     portENTER_CRITICAL(&s_lock);
     wx_state_t state=s_state;uint32_t revision=s_revision;
-    weather_data_t data=s_data;
+    bool changed=s_ui.status && (state!=s_shown || revision!=s_shown_revision);
+    if(changed && state==WX_OK)data=s_data;
     portEXIT_CRITICAL(&s_lock);
-    if(!s_ui.status || (state==s_shown && revision==s_shown_revision))return;
+    if(!changed)return;
     s_shown=state;s_shown_revision=revision;
     if(state==WX_OK)weather_ui_show(&s_ui,data.temp,data.low,data.high,data.code,data.humidity,data.is_day);
     else weather_ui_status(&s_ui,state==WX_OFFLINE?WEATHER_OFFLINE:
         state==WX_FAIL?WEATHER_FETCH_FAILED:WEATHER_LOADING);
-    weather_details_show(&s_details,&data,state==WX_OK);
+    weather_details_show(&s_details,state==WX_OK?&data:NULL,state==WX_OK);
 }
 static bool weather_back(void) {
     if(!s_choosing)return false;
     weather_location_ui_back();
     if(!weather_location_ui_visible()) {
-        s_choosing=false;ui_obj_set_hidden(s_content,false);city_title();
+        s_choosing=false;display_weather_mode(true);ui_obj_set_hidden(s_content,false);city_title();
     }
     return true;
 }
@@ -156,8 +166,8 @@ static void weather_exit(void) {
     display_weather_mode(false);
     weather_location_ui_close();weather_details_close(&s_details);memset(&s_ui,0,sizeof s_ui);s_parent=s_content=NULL;s_choosing=false;
 }
-static void weather_visibility(bool visible) {display_weather_mode(visible);weather_details_visibility(&s_details,visible);}
-const app_t app_weather={"weather",COL_TXT,weather_enter,weather_tick,weather_exit,weather_back,0,weather_visibility};
+static void weather_visibility(bool visible) {display_weather_mode(visible && !s_choosing);weather_details_visibility(&s_details,visible);}
+const app_t app_weather={"weather",COL_TXT,weather_enter,weather_tick,weather_exit,weather_back,250,weather_visibility};
 
 // 拍摄用RAM视图；不触发真实操作。/ RAM-only filming adapter; no real actions.
 static void demo_weather_enter(lv_obj_t *parent,unsigned variant) {
@@ -170,4 +180,4 @@ static void demo_weather_enter(lv_obj_t *parent,unsigned variant) {
     weather_ui_show(&s_ui,sample.temp,sample.low,sample.high,sample.code,sample.humidity,true);weather_details_show(&s_details,&sample,true);
     if(variant){lv_obj_update_layout(s_details.scroll);lv_obj_scroll_to_view(s_details.sections[variant-1],LV_ANIM_OFF);}
 }
-const demo_page_t demo_weather={.count=5,.enter=demo_weather_enter,.exit=weather_exit};
+const demo_page_t demo_weather={.count=5,.enter=demo_weather_enter,.exit=weather_exit,.visibility=weather_visibility};

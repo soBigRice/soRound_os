@@ -100,6 +100,7 @@ bool esp_psram_is_initialized(void){return true;}
 void audio_bus_init(void){}
 bool audio_bus_ready(void){return true;}
 bool imu_init(void){return true;}
+bool imu_read_accel(float *x,float *y,float *z){*x=0;*y=0;*z=1;return true;}
 void rtc_begin(void){}
 bool rtc_sync_to_system(void){return false;}
 void settings_init(void){}
@@ -108,6 +109,7 @@ uint8_t settings_face(void){return face;}
 void settings_set_face(uint8_t value){face=value;}
 void settings_save(void){++settings_saves;}
 bool ui_persistence_flush(unsigned timeout_ms){assert(timeout_ms==2000);return true;}
+void ui_persistence_flush_async(void){}
 uint8_t settings_beta(void){return 1;}
 uint8_t settings_brightness(void){return 191;}
 uint8_t settings_idle_mode(void){return IDLE_AOD;}
@@ -195,8 +197,21 @@ static void capture_launcher_name(const char *dir,const char *app) {
     }
     assert(fclose(file)==0);
 }
+static void tap_launcher_center(lv_indev_t *pointer, lv_obj_t *icon) {
+    lv_area_t area;
+    lv_obj_get_coords(icon,&area);
+    pointer_point=(lv_point_t){(area.x1+area.x2)/2,(area.y1+area.y2)/2};
+    pointer_state=LV_INDEV_STATE_PRESSED;lv_indev_read(pointer);
+    pointer_state=LV_INDEV_STATE_RELEASED;lv_indev_read(pointer);
+}
 static void check_launcher_names(const char *dir) {
     lock_set(false);lv_obj_t *home=lv_screen_active();lv_obj_update_layout(home);
+    lv_obj_invalidate(home);lv_refr_now(display);
+    static uint16_t static_frame[466*466];
+    memcpy(static_frame,pixels,sizeof static_frame);
+    lv_area_t center={78,112,387,355};
+    lv_obj_invalidate_area(home,&center);lv_refr_now(display);
+    assert(!memcmp(static_frame,pixels,sizeof static_frame));
     lv_obj_t *name=lv_obj_get_child(home,1),*next=lv_obj_get_child(home,3),*icon=lv_obj_get_child(home,0);
     assert(lv_obj_check_type(name,&lv_label_class));
     lv_indev_t *pointer=lv_indev_create();lv_indev_set_type(pointer,LV_INDEV_TYPE_POINTER);
@@ -205,18 +220,25 @@ static void check_launcher_names(const char *dir) {
         language=(uint8_t)(1-pass);
         for(int index=0;index<APP_COUNT;++index) {
             assert(!strcmp(lv_label_get_text(name),tr_app_name(APPS[index]->name)));require_glyphs(name);
-            const lv_font_t *expected=APPS[index]==&app_mimi?&font_mimi_24:APPS[index]==&app_stocks?&font_stocks_24:index>=20?&font_companion_24:&font_location_24;
+            bool vehicle=APPS[index]==&app_vehicle;
+            const lv_font_t *expected=APPS[index]==&app_mimi?&font_mimi_24:APPS[index]==&app_stocks?&font_stocks_24:index>=20&&!vehicle?&font_companion_24:&font_location_24;
             assert(lv_obj_get_style_text_font(name,0)==expected);
             if(index>=20) {
                 capture_launcher_name(dir,APPS[index]->name);
-                lv_obj_update_layout(home);lv_area_t area;lv_obj_get_coords(icon,&area);
-                pointer_point=(lv_point_t){(area.x1+area.x2)/2,(area.y1+area.y2)/2};
-                pointer_state=LV_INDEV_STATE_PRESSED;lv_indev_read(pointer);
-                pointer_state=LV_INDEV_STATE_RELEASED;lv_indev_read(pointer);
+                lv_obj_update_layout(home);tap_launcher_center(pointer,icon);
                 assert(lv_screen_active()!=home);
-                lv_obj_t *title=find_label(lv_layer_top(),tr_app_name(APPS[index]->name));require_glyphs(title);
+                lv_obj_t *title=find_label(vehicle?lv_screen_active():lv_layer_top(),tr_app_name(APPS[index]->name));require_glyphs(title);
                 if(APPS[index]!=&app_mimi)assert(!ui_obj_is_hidden(title));
-                assert(lv_obj_get_style_text_font(title,0)==(APPS[index]==&app_mimi?&font_mimi_24:APPS[index]==&app_stocks?&font_stocks_24:&font_companion_24));
+                assert(lv_obj_get_style_text_font(title,0)==(vehicle?&font_location_24:APPS[index]==&app_mimi?&font_mimi_24:APPS[index]==&app_stocks?&font_stocks_24:&font_companion_24));
+                if(vehicle) {
+                    assert(ui_obj_is_hidden(lv_obj_get_child(lv_layer_top(),0)));
+                    lv_obj_t *horizon=find_label(lv_screen_active(),language?"地平线":"Horizon");
+                    assert(horizon);
+                    lv_obj_send_event(lv_obj_get_parent(horizon),LV_EVENT_CLICKED,NULL);
+                    require_glyphs(find_label(lv_screen_active(),language?"校零":"Zero"));
+                    assert(app_vehicle.back());
+                    assert(!ui_obj_is_hidden(lv_obj_get_parent(title)));
+                }
                 if(APPS[index]==&app_stocks) {
                     lv_obj_t *ring=lv_obj_get_child(lv_layer_top(),0);lv_area_t area;
                     // 位置属性由LVGL延迟布局；先结算再检查真实坐标。/ Resolve deferred layout before checking rendered coordinates.
@@ -262,7 +284,23 @@ static void check_launcher_names(const char *dir) {
             for(unsigned step=0;step<15;++step)vTaskDelay(20);
         }
     }
-    lv_indev_delete(pointer);puts("Real launcher bilingual names, animated swaps, new-app titles and return glyphs passed");
+    // 切换中的完整短按应打开当前滑动目标，后来的导航优先。
+    // A clean tap opens the current destination after the swap; newer navigation wins.
+    lv_obj_send_event(next,LV_EVENT_CLICKED,NULL);
+    for(unsigned step=0;step<7;++step)vTaskDelay(20);
+    lv_obj_update_layout(home);tap_launcher_center(pointer,icon);
+    assert(lv_screen_active()==home);
+    for(unsigned step=0;step<10;++step)vTaskDelay(20);
+    assert(lv_screen_active()!=home && !strcmp(lv_label_get_text(name),tr_app_name(APPS[1]->name)));
+    go_home();
+
+    lv_obj_send_event(next,LV_EVENT_CLICKED,NULL);
+    for(unsigned step=0;step<7;++step)vTaskDelay(20);
+    lv_obj_update_layout(home);tap_launcher_center(pointer,icon);
+    lv_obj_send_event(next,LV_EVENT_CLICKED,NULL);
+    for(unsigned step=0;step<26;++step)vTaskDelay(20);
+    assert(lv_screen_active()==home && !strcmp(lv_label_get_text(name),tr_app_name(APPS[3]->name)));
+    lv_indev_delete(pointer);puts("Real launcher bilingual names, animated swaps, deferred taps and return glyphs passed");
 }
 int main(int argc,char **argv) {
     face=argc>1?(uint8_t)atoi(argv[1]):0;language=argc>2?(uint8_t)atoi(argv[2]):0;
@@ -271,8 +309,9 @@ int main(int argc,char **argv) {
     app_main();assert(face<30 && watchface_selected()==face);
     if(face==21)assert(!strcmp(watchface_name(face),"STUDIO / radar"));
     if(face==29)assert(!strcmp(watchface_name(face),"STUDIO / growth"));
-    assert(!held && APP_COUNT==26 && APPS[19]==&app_pixels && APPS[20]==&app_garden &&
-        APPS[21]==&app_focus && APPS[22]==&app_capsules && APPS[23]==&app_watchfaces && APPS[24]==&app_stocks && APPS[25]==&app_mimi && lock_is_locked());
+    assert(!held && APP_COUNT==27 && APPS[19]==&app_pixels && APPS[20]==&app_garden &&
+        APPS[21]==&app_focus && APPS[22]==&app_capsules && APPS[23]==&app_watchfaces && APPS[24]==&app_stocks && APPS[25]==&app_mimi &&
+        APPS[26]==&app_vehicle && lock_is_locked());
     if(home_dma && !ui_lock_failure){assert(confirmations==1 && !rollbacks && !identity_boot_active() && watchface_visible());assert(memory_samples==2);}
     else {assert(!confirmations && rollbacks==1 && identity_boot_active());assert(!memory_samples);}
     if(argc>3 && !strcmp(argv[3],"launcher"))

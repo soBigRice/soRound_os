@@ -39,9 +39,11 @@ static void field_redraw(void) {
 }
 
 static void square(lv_layer_t *layer, int x, int y, int size, uint32_t color) {
+    lv_area_t area = {x, y, x + size - 1, y + size - 1};
+    const lv_area_t *clip = &layer->_clip_area;
+    if (area.x2 < clip->x1 || area.x1 > clip->x2 || area.y2 < clip->y1 || area.y1 > clip->y2) return;
     lv_draw_rect_dsc_t d; lv_draw_rect_dsc_init(&d);
     d.bg_color = lv_color_hex(color); d.bg_opa = LV_OPA_COVER;
-    lv_area_t area = {x, y, x + size - 1, y + size - 1};
     lv_draw_rect(layer, &d, &area);
 }
 
@@ -49,10 +51,13 @@ static void field_draw(lv_event_t *event) {
     if (!s_field) return;
     lv_area_t bounds; lv_obj_get_coords(s_body, &bounds);
     lv_layer_t *layer = lv_event_get_layer(event);
+    const lv_area_t *clip = &layer->_clip_area;
     for (unsigned i = 0; i < s_field->count; ++i) {
         const pixel_field_tile_t *tile = &s_field->tiles[i];
-        int x = bounds.x1 + (int)lroundf(tile->x) - PIXEL_FIELD_TILE_SIZE / 2;
         int y = bounds.y1 + (int)lroundf(tile->y) - PIXEL_FIELD_TILE_SIZE / 2;
+        if (y + PIXEL_FIELD_TILE_SIZE - 1 < clip->y1 || y > clip->y2) continue;
+        int x = bounds.x1 + (int)lroundf(tile->x) - PIXEL_FIELD_TILE_SIZE / 2;
+        if (x + PIXEL_FIELD_TILE_SIZE - 1 < clip->x1 || x > clip->x2) continue;
         uint32_t color = tile->color < 0 ? 0x111318 : PALETTES[s_palette][tile->color];
         square(layer, x, y, PIXEL_FIELD_TILE_SIZE, color);
     }
@@ -130,7 +135,7 @@ static void pixel_tick(void) {
         if (valid != s_has_imu) { s_has_imu = valid; hint_update(); }
     }
     uint32_t elapsed = now - s_last_frame_ms;
-    if (elapsed < 33) return;
+    if (elapsed < 16) return;
     s_last_frame_ms = now;
     if (pixel_field_step(s_field, elapsed / 1000.0f)) field_redraw();
     wake();
@@ -186,7 +191,12 @@ static void pixel_enter(lv_obj_t *parent) {
         tools_label(button, i ? tools_text("Regroup", "重聚") : tools_text("Palette", "配色"),
                     &s_text_font, 40, 43, TOOLS_WHITE, 0);
     }
+#ifdef ESP_PLATFORM
+    s_field = heap_caps_malloc(sizeof(*s_field), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    if (!s_field) s_field = heap_caps_malloc(sizeof(*s_field), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+#else
     s_field = heap_caps_malloc(sizeof(*s_field), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+#endif
     if (s_field) {
         pixel_field_init(s_field, s_pattern);
         s_has_imu = imu_init();

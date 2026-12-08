@@ -10,9 +10,9 @@ static float mix(float a,float b,float t) { return a+(b-a)*t; }
 // 固定上限的扫描线填充支持凹轮廓；四次垂直采样保留亚像素边缘。
 // Bounded scanline filling supports concave contours with four vertical AA samples.
 static void raster_row(uint8_t *pixels, int row, const mimi_point_t *ring, unsigned count,
-                       int first,int last,int16_t coverage_delta[467]) {
-    if(row<first||row>=last){memset(pixels,0,EYE_SIZE);return;}
+                       int16_t coverage_delta[467], int *out_min, int *out_max) {
     memset(coverage_delta,0,(size_t)(EYE_SIZE+1)*sizeof coverage_delta[0]);
+    int row_min=EYE_SIZE,row_max=-1;
     for(unsigned sample=0;sample<4;++sample) {
         float y=row+(sample+.5f)*.25f,hits[64];unsigned used=0;
         for(unsigned i=0,j=count-1;i<count;j=i++) {
@@ -25,6 +25,8 @@ static void raster_row(uint8_t *pixels, int row, const mimi_point_t *ring, unsig
             float left=fmaxf(0,hits[i]),right=fminf((float)EYE_SIZE,hits[i+1]);
             if(right<=left)continue;
             int start=(int)floorf(left),end=(int)ceilf(right)-1;
+            if(start<row_min)row_min=start;
+            if(end>row_max)row_max=end;
             for(unsigned edge=0;edge<(start==end?1u:2u);++edge) {
                 int x=edge?end:start;
                 float area=fmaxf(0,fminf(x+1.f,right)-fmaxf((float)x,left));
@@ -34,8 +36,12 @@ static void raster_row(uint8_t *pixels, int row, const mimi_point_t *ring, unsig
             if(end>start+1) { coverage_delta[start+1]+=64;coverage_delta[end]-=64; }
         }
     }
+    if(row_min>row_max){memset(pixels,0,EYE_SIZE);*out_min=EYE_SIZE;*out_max=-1;return;}
+    if(row_min>0)memset(pixels,0,(size_t)row_min);
     int alpha=0;
-    for(int x=0;x<EYE_SIZE;++x) {alpha+=coverage_delta[x];pixels[x]=(uint8_t)(alpha>255?255:alpha);}
+    for(int x=row_min;x<=row_max;++x) {alpha+=coverage_delta[x];pixels[x]=(uint8_t)(alpha>255?255:alpha);}
+    if(row_max+1<EYE_SIZE)memset(pixels+row_max+1,0,(size_t)(EYE_SIZE-row_max-1));
+    *out_min=row_min;*out_max=row_max;
 }
 
 bool mimi_prepare_eyes_rows(const mimi_pet_t *pet,uint32_t pose_ms,mimi_prepare_body_row_fn read_body,void *context,
@@ -73,28 +79,35 @@ bool mimi_prepare_eyes_rows(const mimi_pet_t *pet,uint32_t pose_ms,mimi_prepare_
         int first=(int)clamp(floorf(min_y),0,(float)EYE_SIZE),last=(int)clamp(ceilf(max_y),0,(float)EYE_SIZE);
         float alpha=mix(1,scene.eye_opa[eye],motion_weight);
         int left=EYE_SIZE,top=EYE_SIZE,right=-1,bottom=-1;
-        uint8_t alpha_row[EYE_SIZE],body_row[SCREEN];
-        for(int yy=0;yy<EYE_SIZE;++yy){
-            raster_row(alpha_row,yy,ring,48,first,last,delta);
-            bool body_loaded=false;
-            // 全透明输出不需要身体行；仍保留相同的轮廓与边界元数据计算。
-            // Fully transparent output needs no body row while preserving outline and bounds evaluation.
-            if(alpha==0)memset(alpha_row,0,EYE_SIZE);
-            else for(int xx=0;xx<EYE_SIZE;++xx){
-                if(!alpha_row[xx])continue;
-                if(x+xx<0||x+xx>=SCREEN||y+yy<0||y+yy>=SCREEN)alpha_row[xx]=0;
-                else {
-                    if(!body_loaded){
-                        if(!read_body(context,(unsigned)(y+yy),body_row))return false;
-                        body_loaded=true;
+        // 全透明或空轮廓直接清零并跳过全部行光栅化；非空时仅处理 [first, last) 有效行。
+        // Skip rasterization when fully transparent or empty; otherwise rasterize only rows inside [first, last).
+        if(alpha==0||first>=last) {
+            memset(out->alpha[eye],0,EYE_SIZE*EYE_SIZE);
+        } else {
+            if(first>0)memset(out->alpha[eye],0,(size_t)first*EYE_SIZE);
+            uint8_t body_row[SCREEN];
+            for(int yy=first;yy<last;++yy){
+                uint8_t *alpha_row=out->alpha[eye]+yy*EYE_SIZE;
+                int row_min,row_max;
+                raster_row(alpha_row,yy,ring,48,delta,&row_min,&row_max);
+                if(row_min>row_max)continue;
+                bool body_loaded=false;
+                for(int xx=row_min;xx<=row_max;++xx){
+                    if(!alpha_row[xx])continue;
+                    if(x+xx<0||x+xx>=SCREEN||y+yy<0||y+yy>=SCREEN)alpha_row[xx]=0;
+                    else {
+                        if(!body_loaded){
+                            if(!read_body(context,(unsigned)(y+yy),body_row))return false;
+                            body_loaded=true;
+                        }
+                        uint8_t body_alpha=body_row[x+xx];
+                        if(!body_alpha)alpha_row[xx]=0;
+                        else if(body_alpha!=255||alpha!=1)alpha_row[xx]=(uint8_t)lroundf(alpha_row[xx]*(body_alpha/255.f)*alpha);
                     }
-                    uint8_t body_alpha=body_row[x+xx];
-                    if(!body_alpha)alpha_row[xx]=0;
-                    else if(body_alpha!=255||alpha!=1)alpha_row[xx]=(uint8_t)lroundf(alpha_row[xx]*(body_alpha/255.f)*alpha);
+                    if(alpha_row[xx]){left=left<xx?left:xx;right=right>xx?right:xx;top=top<yy?top:yy;bottom=bottom>yy?bottom:yy;}
                 }
-                if(alpha_row[xx]){left=left<xx?left:xx;right=right>xx?right:xx;top=top<yy?top:yy;bottom=bottom>yy?bottom:yy;}
             }
-            memcpy(out->alpha[eye]+yy*EYE_SIZE,alpha_row,EYE_SIZE);
+            if(last<EYE_SIZE)memset(out->alpha[eye]+(size_t)last*EYE_SIZE,0,(size_t)(EYE_SIZE-last)*EYE_SIZE);
         }
         if(right<left)left=top=right=bottom=0;
         out->eye[eye]=(mimi_prepared_eye_bounds_t){(int16_t)(x+left),(int16_t)(y+top),

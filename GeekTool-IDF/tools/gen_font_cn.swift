@@ -2,13 +2,15 @@
 // 零外部依赖:macOS 自带 CoreText 渲染。保留历史字集并扫描现有页面文案。
 // 仅裁掉量化后完全透明的外边缘,用字形偏移保留原有像素位置、字距和基线。
 // 用法:cd GeekTool-IDF && swift tools/gen_font_cn.swift
+// 只追加指定模块的文案时，传入对应源文件路径。 / Pass source paths to extend a scoped glyph set.
 import Foundation
 import CoreText
 import CoreGraphics
 
 let SIZE: CGFloat = 15.0        // 字号(渲染进 16x16 盒)
 let BOX = 16                    // 盒宽高(px)
-let srcFiles = ["main/i18n.c", "main/app_settings.c"]   // 扫这些文件里的 CJK
+let scopedSources = Array(CommandLine.arguments.dropFirst())
+let srcFiles = scopedSources.isEmpty ? ["main/i18n.c", "main/app_settings.c"] : []
 let outPath = "main/font_cn16.c"
 
 // ---- 1) 收集字符集(CJK 统一表意区)----
@@ -25,7 +27,8 @@ for f in srcFiles {
 // System's private labels share this fallback, but comments are not product copy.
 // Keep the added character set scoped to its actual string literals.
 let literals = try NSRegularExpression(pattern:#""(?:\\.|[^"\\])*""#)
-for filename in ["main/app_sys.c", "main/app_fluid.c", "main/app_maze.c", "main/maze_levels.c", "main/app_pixels.c", "main/app_garden.c", "main/app_focus.c", "main/app_capsules.c", "main/app_mouse.c"] {
+let defaultSources = ["main/app_sys.c", "main/app_fluid.c", "main/app_maze.c", "main/maze_levels.c", "main/app_pixels.c", "main/app_garden.c", "main/app_focus.c", "main/app_capsules.c", "main/app_mouse.c", "main/app_vehicle.c", "main/vehicle_dial.c"]
+for filename in scopedSources.isEmpty ? defaultSources : scopedSources {
     let text = try String(contentsOfFile:filename,encoding:.utf8)
     for match in literals.matches(in:text,range:NSRange(text.startIndex..<text.endIndex,in:text)) {
         for ch in text[Range(match.range,in:text)!] where isFallbackCharacter(ch.unicodeScalars.first!.value) {

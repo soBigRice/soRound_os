@@ -1,4 +1,5 @@
 #include "display.h"
+#include "app.h"
 #include "board_config.h"
 #include "weather_refresh.h"
 #include "display_frame_gate.h"
@@ -159,8 +160,8 @@ static const co5300_lcd_init_cmd_t vendor_specific_init[] = {
     {0x51, (uint8_t[]){0xFF}, 1, 0},   // 亮度最大
     {0x63, (uint8_t[]){0xFF}, 1, 0},
     {0x2A, (uint8_t[]){0x00, 0x06, 0x01, 0xD7}, 4, 0},
-    {0x2B, (uint8_t[]){0x00, 0x00, 0x01, 0xD1}, 4, 600},
-    {0x11, NULL, 0, 600},              // sleep out
+    {0x2B, (uint8_t[]){0x00, 0x00, 0x01, 0xD1}, 4, 0},
+    {0x11, NULL, 0, 120},              // sleep out (datasheet min 120ms)
     {0x29, NULL, 0, 0},                // display on
 };
 
@@ -300,6 +301,56 @@ uint32_t display_request_frame(void) {
     return request;
 }
 bool display_frame_completed(uint32_t request){return display_frame_gate_done(&s_frame_gate,request);}
+
+static esp_lcd_touch_handle_t s_touch;
+static lv_timer_t *s_touch_retry;
+static unsigned s_touch_failures;
+
+static void touch_read(lv_indev_t *indev, lv_indev_data_t *data) {
+    esp_lcd_touch_point_data_t points[CONFIG_ESP_LCD_TOUCH_MAX_POINTS] = {0};
+    uint8_t count = 0;
+    esp_err_t err = esp_lcd_touch_read_data(s_touch);
+    if (err == ESP_OK) err = esp_lcd_touch_get_data(s_touch, points, &count, CONFIG_ESP_LCD_TOUCH_MAX_POINTS);
+    if (err != ESP_OK) {
+        // 按压期间限次重读；连续坏包取消按压，避免误触。空闲时等下一次硬件中断。
+        // Retry only during a press, cancel on repeated errors, and leave idle reads interrupt-driven.
+        lv_indev_get_point(indev, &data->point);
+        data->state = lv_indev_get_state(indev);
+        if (data->state == LV_INDEV_STATE_PRESSED && ++s_touch_failures < 3) {
+            lv_timer_reset(s_touch_retry);
+            lv_timer_resume(s_touch_retry);
+        } else {
+            lv_timer_pause(s_touch_retry);
+            if (data->state == LV_INDEV_STATE_PRESSED) lv_indev_reset(indev, NULL);
+            data->state = LV_INDEV_STATE_RELEASED;
+            s_touch_failures = 0;
+        }
+        return;
+    }
+    s_touch_failures = 0;
+    lv_timer_pause(s_touch_retry);
+#if LV_USE_GESTURE_RECOGNITION && CONFIG_ESP_LCD_TOUCH_MAX_POINTS > 1
+    lv_indev_touch_data_t contacts[2] = {0};
+    for (unsigned i = 0; i < count && i < 2; ++i) {
+        contacts[i].state = LV_INDEV_STATE_PRESSED;
+        contacts[i].point = (lv_point_t){points[i].x, points[i].y};
+        contacts[i].id = points[i].track_id;
+        contacts[i].timestamp = esp_timer_get_time() / 1000;
+    }
+    lv_indev_gesture_recognizers_update(indev, contacts, 2);
+    lv_indev_gesture_recognizers_set_data(indev, data);
+#endif
+    data->state = count ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED;
+    if (count) {
+        launcher_touch_boost();
+        data->point = (lv_point_t){points[0].x, points[0].y};
+    }
+}
+
+static void touch_retry(lv_timer_t *timer) {
+    lv_indev_read(lv_timer_get_user_data(timer));
+}
+
 bool touch_init(i2c_master_bus_handle_t i2c_bus, lv_display_t *disp) {
     esp_lcd_panel_io_handle_t tp_io = NULL;
     esp_lcd_panel_io_i2c_config_t tp_io_cfg = ESP_LCD_TOUCH_IO_I2C_CST9217_CONFIG();
@@ -317,8 +368,31 @@ bool touch_init(i2c_master_bus_handle_t i2c_bus, lv_display_t *disp) {
     esp_lcd_touch_handle_t tp = NULL;
     ESP_ERROR_CHECK(esp_lcd_touch_new_i2c_cst9217(tp_io, &tp_cfg, &tp));
 
-    lvgl_port_touch_cfg_t touch_cfg = { .disp = disp, .handle = tp };
-    if(!lvgl_port_add_touch(&touch_cfg)){ESP_LOGE(TAG,"Touch input allocation failed");return false;}
+    bool ready = false;
+    if (lvgl_port_lock(5000)) {
+        s_touch_retry = lv_timer_create(touch_retry, 16, NULL);
+        if (s_touch_retry) {
+            lv_timer_pause(s_touch_retry);
+            lvgl_port_touch_cfg_t touch_cfg = { .disp = disp, .handle = tp };
+            lv_indev_t *indev = lvgl_port_add_touch(&touch_cfg);
+            if (indev) {
+                s_touch = tp;
+                lv_timer_set_user_data(s_touch_retry, indev);
+                lv_indev_set_read_cb(indev, touch_read);
+                ready = true;
+            } else {
+                lv_timer_delete(s_touch_retry);
+                s_touch_retry = NULL;
+            }
+        }
+        lvgl_port_unlock();
+    }
+    if (!ready) {
+        esp_lcd_touch_del(tp);
+        esp_lcd_panel_io_del(tp_io);
+        ESP_LOGE(TAG, "Touch input allocation or UI lock failed");
+        return false;
+    }
     ESP_LOGI(TAG, "CST9217 touch ready");
     return true;
 }
