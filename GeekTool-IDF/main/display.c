@@ -226,9 +226,9 @@ lv_display_t *display_init(void) {
           省掉 flush 前对每个像素的 CPU 交换遍历(原来每帧多扫全缓冲一遍)。
           注:LVGL 内部源图(canvas/JPEG 解码 RGB565)由 blend_to_rgb565_swapped 后端转换,无需改动。 */
     lvgl_port_cfg_t port_cfg = ESP_LVGL_PORT_INIT_CONFIG();
-    // 实机设置预览在默认7168B栈仅余424B；扫描数组已移出栈，再留2048B应对深层绘制和端口保存区。
-    // Device previews left 424B on the default 7168B stack; scan arrays live off-stack, with 2048B extra for nested drawing and port save areas.
-    port_cfg.task_stack = 9216;
+    // 实机嵌套预览（stage -> preview -> watchface -> LVGL sw blend）栈深较大；扫描/圆弧数组均已移出栈，再预留充足栈裕量防溢出死机。
+    // Nested picker previews need generous headroom on Xtensa windowed ABI; scan/arc arrays live off-stack plus 12KiB task stack.
+    port_cfg.task_stack = 12288;
     port_cfg.task_priority = 5;
     port_cfg.task_affinity = 1;          // 钉到核 1(协议栈在核 0)
     ESP_ERROR_CHECK(lvgl_port_init(&port_cfg));
@@ -366,7 +366,17 @@ bool touch_init(i2c_master_bus_handle_t i2c_bus, lv_display_t *disp) {
         .flags = { .swap_xy = 0, .mirror_x = 1, .mirror_y = 1 },
     };
     esp_lcd_touch_handle_t tp = NULL;
-    ESP_ERROR_CHECK(esp_lcd_touch_new_i2c_cst9217(tp_io, &tp_cfg, &tp));
+    esp_err_t tp_err = esp_lcd_touch_new_i2c_cst9217(tp_io, &tp_cfg, &tp);
+    if (tp_err != ESP_OK) {
+        ESP_LOGW(TAG, "CST9217 init failed (%s), retrying once", esp_err_to_name(tp_err));
+        vTaskDelay(pdMS_TO_TICKS(30));
+        tp_err = esp_lcd_touch_new_i2c_cst9217(tp_io, &tp_cfg, &tp);
+    }
+    if (tp_err != ESP_OK) {
+        esp_lcd_panel_io_del(tp_io);
+        ESP_LOGE(TAG, "CST9217 touch init failed: %s", esp_err_to_name(tp_err));
+        return false;
+    }
 
     bool ready = false;
     if (lvgl_port_lock(5000)) {

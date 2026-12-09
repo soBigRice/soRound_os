@@ -25,7 +25,7 @@
 #include <math.h>
 #include <stdlib.h>
 
-#define ICON 196
+#define ICON 204
 #define SWAP_MS    220    // 切换动画总时长(ms);半程滑出、半程滑入
 #define SWAP_SLIDE 56     // 中心块滑动幅度(px,越小越不易撕裂)
 
@@ -37,7 +37,10 @@ static lv_obj_t *launcher_screen, *app_screen;
 static lv_obj_t *g_icon, *g_iconart, *g_name, *g_title, *g_back, *g_batt, *g_bolt;
 static lv_obj_t *g_back_label, *g_backdots;
 static lv_obj_t *g_batt_percent;
-static lv_obj_t *g_nextart;
+static lv_obj_t *g_nextart, *g_arc_nav, *g_idx_lbl;
+static int16_t s_arc_xy[sizeof(APPS) / sizeof(APPS[0])][2];
+static bool s_arc_ready;
+static int s_arc_active = -1;
 static const app_t *cur_app;
 static const app_t *s_demo_source;
 static bool s_demo_fullscreen;
@@ -60,43 +63,47 @@ static void header_app_style(void) {
     // OTA 的贴边点阵环需要透明点阵返回键;其他 App 保持原有圆形按钮。
     bool ota = shown == &app_ota;
     bool weather = shown == &app_weather;
-    bool controls = shown == &app_settings || shown == &app_wifi || shown == &app_watchfaces;
+    bool wifi = shown == &app_wifi;
+    bool watchfaces = shown == &app_watchfaces;
+    bool controls = shown == &app_settings || wifi || watchfaces;
     bool book = shown == &app_answers || shown == &app_zodiac || shown == &app_merit;
     bool pixels = shown == &app_pixels;
     bool stocks = shown == &app_stocks;
+    bool swiss = wifi || watchfaces;
+    bool thin_ring = stocks || swiss;
     bool compact = weather || controls || book || stocks;
     bool tools = shown == &app_audio || shown == &app_level;
     bool companion = shown == &app_garden || shown == &app_focus || shown == &app_capsules || shown == &app_mouse || shown == &app_watchfaces;
     // 天气页沿用系统返回/电量语义,仅局部匹配已确认的 AMOLED 版式。
     // 退出后恢复既有尺寸、字体和电量环,不把天气配色扩散到其他 App。
     lv_obj_set_style_text_font(g_title, shown == &app_mimi ? &font_mimi_24 : stocks ? &font_stocks_24 : companion ? &font_companion_24 : (compact || pixels) ? &font_location_24 : UI_FONT_L, 0);
-    lv_obj_set_style_text_letter_space(g_title, 0, 0);
+    lv_obj_set_style_text_letter_space(g_title, wifi ? 2 : 0, 0);
     lv_obj_set_style_text_color(g_title, lv_color_hex(COL_TXT), 0);
     lv_obj_set_width(g_title,compact?166:LV_SIZE_CONTENT);
     lv_label_set_long_mode(g_title,LV_LABEL_LONG_MODE_DOTS);
     lv_obj_set_style_text_align(g_title,LV_TEXT_ALIGN_CENTER,0);
     lv_obj_align(g_title, LV_ALIGN_TOP_MID, 0, stocks ? 56 : compact ? 52 : 46);
-    lv_obj_set_size(g_back, (controls || book || stocks) ? 44 : (compact ? 40 : 48), (controls || book || stocks) ? 44 : (compact ? 40 : 48));
-    lv_obj_align(g_back, LV_ALIGN_TOP_MID, stocks ? -111 : (controls || book) ? -110 : -100, stocks ? 53 : compact ? 52 : 40);
+    lv_obj_set_size(g_back, swiss ? 40 : (controls || book || stocks) ? 44 : (compact ? 40 : 48), swiss ? 40 : (controls || book || stocks) ? 44 : (compact ? 40 : 48));
+    lv_obj_align(g_back, LV_ALIGN_TOP_MID, stocks ? -111 : (controls || book) ? -110 : -100, stocks ? 53 : swiss ? 50 : compact ? 52 : 40);
     lv_obj_align(g_bolt,LV_ALIGN_TOP_MID,(weather || shown == &app_fluid)?-30:0,14);
     lv_obj_set_style_bg_color(g_back, lv_color_hex(weather ? 0x22272a : 0x16161a), 0);
-    // A版股票使用细环；其余页面每次进入/返回都恢复原尺寸和电量语义。
-    // Stock direction A uses a thin ring; entering/leaving restores other pages and battery semantics.
-    lv_obj_set_size(g_batt, stocks ? 450 : 458, stocks ? 450 : 458);lv_obj_center(g_batt);
-    lv_obj_set_style_arc_width(g_batt, stocks ? 3 : weather ? 6 : 8, LV_PART_MAIN);
-    lv_obj_set_style_arc_width(g_batt, stocks ? 3 : weather ? 6 : 8, LV_PART_INDICATOR);
-    lv_obj_set_style_arc_color(g_batt, lv_color_hex(stocks ? 0x222326 : weather ? 0x22272a : (tools ? TOOLS_FAINT : 0x15151a)), LV_PART_MAIN);
+    // A版股票与方案C Wi-Fi/表盘使用 3px 细环；其余页面每次进入/返回都恢复原尺寸和电量语义。
+    // Stock A and Plan C Wi-Fi/Watchfaces use a thin 3px ring; other pages restore standard ring semantics.
+    lv_obj_set_size(g_batt, thin_ring ? 450 : 458, thin_ring ? 450 : 458);lv_obj_center(g_batt);
+    lv_obj_set_style_arc_width(g_batt, thin_ring ? 3 : weather ? 6 : 8, LV_PART_MAIN);
+    lv_obj_set_style_arc_width(g_batt, thin_ring ? 3 : weather ? 6 : 8, LV_PART_INDICATOR);
+    lv_obj_set_style_arc_color(g_batt, lv_color_hex(thin_ring ? 0x222326 : weather ? 0x22272a : (tools ? TOOLS_FAINT : 0x15151a)), LV_PART_MAIN);
     if (s_last_batt_color == COL_TXT || s_last_batt_color == TOOLS_WHITE) {
         s_last_batt_color = tools ? TOOLS_WHITE : COL_TXT;
         lv_obj_set_style_arc_color(g_batt,lv_color_hex(s_last_batt_color),LV_PART_INDICATOR);
     }
-    lv_obj_set_style_bg_opa(g_back, (ota || stocks) ? LV_OPA_TRANSP : LV_OPA_COVER, 0);
+    lv_obj_set_style_bg_opa(g_back, (ota || stocks || swiss) ? LV_OPA_TRANSP : LV_OPA_COVER, 0);
     lv_obj_set_style_border_width(g_back, (ota || weather || stocks) ? 0 : 1, 0);
-    lv_obj_set_style_border_color(g_back, lv_color_hex(COL_TXT2), 0);
-    lv_obj_set_style_border_opa(g_back, LV_OPA_50, 0);
+    lv_obj_set_style_border_color(g_back, lv_color_hex(swiss ? 0x2a303c : COL_TXT2), 0);
+    lv_obj_set_style_border_opa(g_back, swiss ? LV_OPA_COVER : LV_OPA_50, 0);
     lv_label_set_text(g_back_label, LV_SYMBOL_LEFT);
     lv_obj_set_style_text_color(g_back_label, lv_color_hex(COL_TXT), 0);
-    if (weather || stocks) lv_obj_set_style_text_font(g_back_label, &lv_font_montserrat_20, 0);
+    if (weather || stocks || swiss) lv_obj_set_style_text_font(g_back_label, &lv_font_montserrat_20, 0);
     else lv_obj_remove_local_style_prop(g_back_label, LV_STYLE_TEXT_FONT, 0);
     lv_obj_center(g_back_label);
     if (tools) {
@@ -117,7 +124,54 @@ static void draw_icon(int i) {
     companion_launcher_icon_set(g_iconart,i);
 }
 
-/* ---- 切换当前居中 app:换几何图标 + 名字 ---- */
+/* ---- 底部 27 点圆弧位置尺(方案 A): 单控件自绘 + 局部脏点失效，切页零额外动画开销 ---- */
+static void arc_nav_init_lut(void) {
+    if (s_arc_ready) return;
+    for (int i = 0; i < APP_COUNT; ++i) {
+        float deg = 132.0f - (float)i * 84.0f / (float)(APP_COUNT - 1);
+        float rad = deg * (3.14159265f / 180.0f);
+        s_arc_xy[i][0] = (int16_t)(233 + (int)lroundf(cosf(rad) * 198.0f));
+        s_arc_xy[i][1] = (int16_t)(233 + (int)lroundf(sinf(rad) * 198.0f));
+    }
+    s_arc_ready = true;
+}
+static void arc_nav_draw(lv_event_t *e) {
+    arc_nav_init_lut();
+    lv_obj_t *obj = lv_event_get_target_obj(e);
+    lv_layer_t *layer = lv_event_get_layer(e);
+    const lv_area_t *clip = &layer->_clip_area;
+    if (clip->y2 < 370) return;
+    lv_draw_rect_dsc_t dsc;
+    lv_draw_rect_dsc_init(&dsc);
+    dsc.base.obj = obj;
+    dsc.radius = LV_RADIUS_CIRCLE;
+    dsc.bg_opa = LV_OPA_COVER;
+    for (int i = 0; i < APP_COUNT; ++i) {
+        int r = (i == s_arc_active) ? 4 : 2;
+        lv_area_t a = { s_arc_xy[i][0] - r, s_arc_xy[i][1] - r, s_arc_xy[i][0] + r - 1, s_arc_xy[i][1] + r - 1 };
+        if (a.x2 < clip->x1 || a.x1 > clip->x2 || a.y2 < clip->y1 || a.y1 > clip->y2) continue;
+        dsc.bg_color = lv_color_hex(i == s_arc_active ? COL_RED : 0x323844);
+        lv_draw_rect(layer, &dsc, &a);
+    }
+}
+static void arc_nav_update(int i) {
+    arc_nav_init_lut();
+    int old = s_arc_active;
+    s_arc_active = i;
+    if (g_arc_nav && old != i) {
+        if (old >= 0 && old < APP_COUNT) {
+            lv_area_t a = { s_arc_xy[old][0] - 5, s_arc_xy[old][1] - 5, s_arc_xy[old][0] + 5, s_arc_xy[old][1] + 5 };
+            lv_obj_invalidate_area(g_arc_nav, &a);
+        }
+        if (i >= 0 && i < APP_COUNT) {
+            lv_area_t a = { s_arc_xy[i][0] - 5, s_arc_xy[i][1] - 5, s_arc_xy[i][0] + 5, s_arc_xy[i][1] + 5 };
+            lv_obj_invalidate_area(g_arc_nav, &a);
+        }
+    }
+    if (g_idx_lbl) lv_label_set_text_fmt(g_idx_lbl, "%02d / %02d", i + 1, APP_COUNT);
+}
+
+/* ---- 切换当前居中 app:换几何图标 + 名字 + 底部圆弧位置点 ---- */
 static void set_app_name(int i) {
     const app_t *app=APPS[i];
     bool companion=app==&app_garden || app==&app_focus || app==&app_capsules || app==&app_watchfaces;
@@ -125,6 +179,7 @@ static void set_app_name(int i) {
     // Bind new names to their complete font on both direct and animated switches.
     lv_obj_set_style_text_font(g_name,app==&app_mimi?&font_mimi_24:app==&app_stocks?&font_stocks_24:companion?&font_companion_24:&font_location_24,0);
     lv_label_set_text(g_name,tr_app_name(app->name));
+    arc_nav_update(i);
 }
 static void apply_app(int i) {
     cur = i;
@@ -163,8 +218,9 @@ static void swap_exec(void *var, int32_t v) {        // v: 0..256
         opa = LV_OPA_COVER * w / 128;
     }
     lv_obj_set_style_translate_x(g_icon, x, 0);
-    // 外圈与图标像素互不重叠;单层图标直接改 opa,免去 24KB PSRAM ARGB8888 离屏层。
-    // The rim and artwork never overlap; single-mask icons fade directly without an offscreen layer.
+    // 暗盘底座与图标随同淡入淡出；单层图标直接改 opa，免去 24KB PSRAM ARGB8888 离屏层。
+    // The matte dial pedestal and artwork fade together without an offscreen layer for single-mask icons.
+    lv_obj_set_style_bg_opa(g_icon, opa, 0);
     lv_obj_set_style_border_opa(g_icon, opa, 0);
     bool layered = companion_launcher_icon_needs_layer(cur);
     lv_obj_set_style_opa_layered(g_iconart, layered ? opa : LV_OPA_COVER, 0);
@@ -612,10 +668,11 @@ bool launcher_start(void) {
     g_icon = lv_obj_create(launcher_screen);
     lv_obj_set_size(g_icon, ICON, ICON);
     lv_obj_set_style_radius(g_icon, ICON / 2, 0);
-    lv_obj_set_style_border_width(g_icon, 2, 0);
+    lv_obj_set_style_border_width(g_icon, 1, 0);
     lv_obj_set_style_border_color(g_icon, lv_color_hex(LAUNCHER_FRAME_COLOR), 0);
-    lv_obj_set_style_bg_opa(g_icon, LV_OPA_TRANSP, 0);   // 白色清晰外圈;可点击范围和位置保持
-    lv_obj_align(g_icon, LV_ALIGN_CENTER, 0, -16);
+    lv_obj_set_style_bg_color(g_icon, lv_color_hex(LAUNCHER_DISC_COLOR), 0);
+    lv_obj_set_style_bg_opa(g_icon, LV_OPA_COVER, 0);     // 方案 A 暗盘悬浮底座：留足圆屏呼吸空间，不与外圈电量环抢焦点
+    lv_obj_align(g_icon, LV_ALIGN_CENTER, 0, -21);
     lv_obj_remove_flag(g_icon, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_add_flag(g_icon, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_flag(g_icon, LV_OBJ_FLAG_EVENT_BUBBLE);   // 在图标上滑动也能切换
@@ -638,19 +695,36 @@ bool launcher_start(void) {
     lv_obj_set_width(g_name, LV_SIZE_CONTENT);
     lv_obj_set_style_max_width(g_name, 300, 0);
     lv_obj_set_style_text_align(g_name,LV_TEXT_ALIGN_CENTER,0);
-    lv_obj_align(g_name, LV_ALIGN_CENTER, 0, ICON / 2 + 14);
+    lv_obj_align(g_name, LV_ALIGN_CENTER, 0, 108);
 
     lv_obj_t *al = launcher_icon_create(launcher_screen,LAUNCHER_PREV);
-    lv_obj_align(al, LV_ALIGN_LEFT_MID, 14, 0);
+    lv_obj_align(al, LV_ALIGN_LEFT_MID, 18, -8);
     lv_obj_add_flag(al, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_set_ext_click_area(al, 24);
     lv_obj_add_event_cb(al, arrow_prev_cb, LV_EVENT_CLICKED, NULL);
 
     lv_obj_t *ar = launcher_icon_create(launcher_screen,LAUNCHER_NEXT);
-    lv_obj_align(ar, LV_ALIGN_RIGHT_MID, -14, 0);
+    lv_obj_align(ar, LV_ALIGN_RIGHT_MID, -18, -8);
     lv_obj_add_flag(ar, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_set_ext_click_area(ar, 24);
     lv_obj_add_event_cb(ar, arrow_next_cb, LV_EVENT_CLICKED, NULL);
+
+    // 底部 27 点圆弧位置尺 + 序号(追加在 child 4/5，保留既有子索引 0..3)
+    g_arc_nav = lv_obj_create(launcher_screen);
+    lv_obj_remove_style_all(g_arc_nav);
+    lv_obj_set_pos(g_arc_nav, 0, 368);
+    lv_obj_set_size(g_arc_nav, 466, 76);
+    lv_obj_remove_flag(g_arc_nav, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_flag(g_arc_nav, LV_OBJ_FLAG_EVENT_BUBBLE);
+    lv_obj_add_event_cb(g_arc_nav, arc_nav_draw, LV_EVENT_DRAW_MAIN, NULL);
+
+    g_idx_lbl = lv_label_create(launcher_screen);
+    lv_obj_set_style_text_font(g_idx_lbl, &lv_font_montserrat_14, 0);
+    lv_obj_set_style_text_color(g_idx_lbl, lv_color_hex(0x6e7785), 0);
+    lv_obj_set_style_text_align(g_idx_lbl, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_align(g_idx_lbl, LV_ALIGN_CENTER, 0, 154);
+    lv_obj_remove_flag(g_idx_lbl, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_flag(g_idx_lbl, LV_OBJ_FLAG_EVENT_BUBBLE);
 
     // 提高手势触发门槛(默认 50px → 64px),减少滑动误触切换
     for (lv_indev_t *id = lv_indev_get_next(NULL); id; id = lv_indev_get_next(id))

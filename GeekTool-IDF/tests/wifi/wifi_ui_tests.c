@@ -21,8 +21,9 @@ static esp_netif_t fake_netif;
 esp_netif_t *esp_netif_get_handle_from_ifkey(const char *key){assert(!strcmp(key,"WIFI_STA_DEF"));return netif_present?&fake_netif:NULL;}
 bool esp_netif_is_netif_up(esp_netif_t *n){assert(n==&fake_netif);return netif_up;}
 esp_err_t esp_netif_get_ip_info(esp_netif_t *n,esp_netif_ip_info_t *ip){assert(n==&fake_netif);ip->ip.addr=ipv4;return ip_error?ESP_FAIL:ESP_OK;}
-static int init_count,connects,disconnects,config_writes,scan_starts,scan_clears;
+static int init_count,connects,disconnects,config_writes,scan_starts,scan_clears,last_ps=WIFI_PS_MAX_MODEM;
 static esp_err_t scan_result=ESP_OK,connect_result=ESP_OK,records_result=ESP_OK;
+static int scan_busy_ticks;
 static int64_t clock_us=50000;
 static lv_obj_t *heading;
 void launcher_set_title(const char *text){lv_label_set_text(heading,text);}
@@ -36,13 +37,13 @@ esp_err_t esp_event_handler_instance_register(esp_event_base_t b,int32_t id,void
 esp_err_t esp_wifi_set_storage(int n){(void)n;return ESP_OK;}
 esp_err_t esp_wifi_set_mode(int n){(void)n;return ESP_OK;}
 esp_err_t esp_wifi_start(void){return ESP_OK;}
-esp_err_t esp_wifi_set_ps(int n){(void)n;return ESP_OK;}
+esp_err_t esp_wifi_set_ps(int n){last_ps=n;return ESP_OK;}
 esp_err_t esp_wifi_get_config(int n,wifi_config_t *c){(void)n;*c=config;return ESP_OK;}
 esp_err_t esp_wifi_set_config(int n,const wifi_config_t *c){(void)n;config=*c;++config_writes;return ESP_OK;}
 esp_err_t esp_wifi_disconnect(void){connected=false;++disconnects;return ESP_OK;}
 esp_err_t esp_wifi_scan_stop(void){return ESP_OK;}
 esp_err_t esp_wifi_clear_ap_list(void){++scan_clears;return ESP_OK;}
-esp_err_t esp_wifi_scan_start(const wifi_scan_config_t *c,bool block){assert(c->show_hidden && !block);++scan_starts;return scan_result;}
+esp_err_t esp_wifi_scan_start(const wifi_scan_config_t *c,bool block){assert(c->show_hidden && !block);++scan_starts;if(scan_busy_ticks>0){--scan_busy_ticks;return ESP_ERR_WIFI_STATE;}return scan_result;}
 esp_err_t esp_wifi_scan_get_ap_records(uint16_t *n,wifi_ap_record_t *r){if(records_result!=ESP_OK)return records_result;if(*n>record_count)*n=record_count;memcpy(r,records,*n*sizeof *r);return ESP_OK;}
 esp_err_t esp_wifi_sta_get_ap_info(wifi_ap_record_t *a){if(!connected)return ESP_FAIL;*a=current;return ESP_OK;}
 void esp_sntp_setoperatingmode(int n){(void)n;}
@@ -101,12 +102,12 @@ int main(int argc,char **argv){
     const char *directory=argc>1?argv[1]:NULL;lv_init();i18n_init();display=lv_display_create(W,W);
     lv_display_set_color_format(display,LV_COLOR_FORMAT_RGB565);lv_display_set_buffers(display,buffer,NULL,sizeof buffer,LV_DISPLAY_RENDER_MODE_PARTIAL);lv_display_set_flush_cb(display,flush);
     lv_obj_set_style_bg_color(lv_screen_active(),lv_color_black(),0);
-    lv_obj_t *ring=lv_arc_create(lv_layer_top());lv_obj_set_size(ring,458,458);lv_obj_center(ring);
+    lv_obj_t *ring=lv_arc_create(lv_layer_top());lv_obj_set_size(ring,450,450);lv_obj_center(ring);
     lv_arc_set_rotation(ring,270);lv_arc_set_bg_angles(ring,0,360);lv_arc_set_range(ring,0,100);lv_arc_set_value(ring,74);
-    lv_obj_remove_style(ring,NULL,LV_PART_KNOB);lv_obj_set_style_arc_width(ring,8,LV_PART_MAIN);lv_obj_set_style_arc_width(ring,8,LV_PART_INDICATOR);
-    lv_obj_set_style_arc_color(ring,lv_color_hex(0x15151a),LV_PART_MAIN);lv_obj_set_style_arc_color(ring,lv_color_hex(CONTROL_WHITE),LV_PART_INDICATOR);
-    heading=control_label(lv_layer_top(),"Wi-Fi",&font_location_24,150,52,166,CONTROL_WHITE);lv_obj_set_style_text_align(heading,LV_TEXT_ALIGN_CENTER,0);
-    lv_obj_t *back=control_button(lv_layer_top(),101,52,44,44,NULL,NULL);lv_obj_t *arrow=control_label(back,LV_SYMBOL_LEFT,UI_FONT_SYM,0,0,20,CONTROL_WHITE);lv_obj_center(arrow);
+    lv_obj_remove_style(ring,NULL,LV_PART_KNOB);lv_obj_set_style_arc_width(ring,3,LV_PART_MAIN);lv_obj_set_style_arc_width(ring,3,LV_PART_INDICATOR);
+    lv_obj_set_style_arc_color(ring,lv_color_hex(0x222326),LV_PART_MAIN);lv_obj_set_style_arc_color(ring,lv_color_hex(CONTROL_WHITE),LV_PART_INDICATOR);
+    heading=control_label(lv_layer_top(),"WI-FI",&font_location_24,150,52,166,CONTROL_WHITE);lv_obj_set_style_text_align(heading,LV_TEXT_ALIGN_CENTER,0);lv_obj_set_style_text_letter_space(heading,2,0);
+    lv_obj_t *back=control_button(lv_layer_top(),103,50,40,40,NULL,NULL);lv_obj_set_style_radius(back,LV_RADIUS_CIRCLE,0);lv_obj_set_style_bg_opa(back,LV_OPA_TRANSP,0);lv_obj_set_style_border_width(back,1,0);lv_obj_set_style_border_color(back,lv_color_hex(0x2a303c),0);lv_obj_t *arrow=control_label(back,LV_SYMBOL_LEFT,&lv_font_montserrat_20,0,0,20,CONTROL_WHITE);lv_obj_center(arrow);
     wifi_service_start();assert(sntp_starts==0);
     connected=true;s_got_ip=false;assert(!wifi_service_ready());
     wifi_evt(NULL,IP_EVENT,IP_EVENT_STA_GOT_IP,NULL);assert(wifi_service_ready());
@@ -131,7 +132,8 @@ int main(int argc,char **argv){
         lv_obj_send_event(lv_obj_get_child(g_list,0),LV_EVENT_CLICKED,NULL);
         assert(dlg && lv_textarea_get_password_mode(pwd_ta) && disconnects==before);capture(directory,"wifi-password");
         lv_area_t keyboard;lv_obj_get_coords(kb,&keyboard);lv_buttonmatrix_t *matrix=(lv_buttonmatrix_t *)kb;
-        for(uint32_t j=0;j<matrix->btn_cnt;++j){lv_area_t a=matrix->button_areas[j];assert(lv_area_get_width(&a)>=26 && lv_area_get_height(&a)>=34);
+        for(uint32_t j=0;j<matrix->btn_cnt;++j){if(lv_buttonmatrix_has_button_ctrl(kb,j,LV_BUTTONMATRIX_CTRL_HIDDEN))continue;
+            lv_area_t a=matrix->button_areas[j];assert(lv_area_get_width(&a)>=26 && lv_area_get_height(&a)>=34);
             for(unsigned k=0;k<4;++k){int x=keyboard.x1+((k&1)?a.x2:a.x1),y=keyboard.y1+((k&2)?a.y2:a.y1);assert(hypot(x-232.5,y-232.5)<=228);}}
 
         key("q");key("ABC");key("A");key(LV_SYMBOL_BACKSPACE);assert(!strcmp(lv_textarea_get_text(pwd_ta),"q"));
@@ -157,13 +159,31 @@ int main(int argc,char **argv){
         s_connecting=false;connect_result=ESP_FAIL;reconnect_saved(full);assert(s_result==WIFI_START_FAILED);connect_result=ESP_OK;
         before=config_writes;reconnect_saved(full);assert(config_writes==before && !dlg);
         s_connecting=false;s_result=WIFI_IDLE;show_password_dialog("Home_2.4G");before=disconnects;
-        lv_obj_send_event(lv_obj_get_parent(g_sw),LV_EVENT_CLICKED,NULL);lv_timer_handler();
+        lv_obj_send_event(g_pwr_btn,LV_EVENT_CLICKED,NULL);lv_timer_handler();
         assert(!wifi_service_enabled() && !dlg && disconnects==before+1 && lv_obj_has_state(g_scan,LV_STATE_DISABLED));capture(directory,"wifi-off");
         before=scan_starts;request_scan();wifi_tick();assert(scan_starts==before);
         wifi_service_set_enabled(true);s_got_ip=true;connected=true;
         scan_result=ESP_FAIL;before=disconnects;request_scan();for(int i=0;i<25;++i)wifi_tick();
         assert(!s_scan_want && !s_scanning && disconnects==before && !lv_obj_has_state(g_scan,LV_STATE_DISABLED));capture(directory,"wifi-scan-failed");scan_result=ESP_OK;
         records_result=ESP_FAIL;before=scan_clears;request_scan();scan_complete();assert(scan_clears==before+1 && s_row_count==0);records_result=ESP_OK;
+        // Connected transient ESP_ERR_WIFI_STATE (>24 ticks) must wait cleanly without disconnecting.
+        before=disconnects;scan_busy_ticks=30;request_scan();
+        for(int i=0;i<30;++i){wifi_tick();assert(s_scan_want && !s_scanning);}
+        scan_complete();assert(disconnects==before && last_ps==WIFI_PS_MAX_MODEM);
+        // Unconnected scan cancels idle background connecting so ESP_ERR_WIFI_STATE clears immediately, then resumes saved AP.
+        connected=false;s_got_ip=false;before=disconnects;int before_conn=connects;
+        request_scan();assert(disconnects==before+1 && s_suppress_rc);
+        scan_complete();assert(!s_suppress_rc && last_ps==WIFI_PS_MAX_MODEM && connects==before_conn+1);
+        // Missing WIFI_EVENT_SCAN_DONE recovers after SCAN_TMO instead of wedging the scan button.
+        connected=true;s_got_ip=true;request_scan();wifi_tick();assert(s_scanning && last_ps==WIFI_PS_NONE);
+        clock_us+=(SCAN_TMO+500)*1000LL;wifi_tick();
+        assert(!s_scanning && last_ps==WIFI_PS_MAX_MODEM && !lv_obj_has_state(g_scan,LV_STATE_DISABLED));
+        // Repeated background STA_DISCONNECTED events back off for BG_RECONNECT_MS instead of jamming the radio.
+        connected=false;s_got_ip=false;s_connecting=false;s_last_bg_rc_ms=0;before_conn=connects;
+        wifi_evt(NULL,WIFI_EVENT,WIFI_EVENT_STA_DISCONNECTED,NULL);assert(connects==before_conn+1);
+        clock_us+=2000000;wifi_evt(NULL,WIFI_EVENT,WIFI_EVENT_STA_DISCONNECTED,NULL);assert(connects==before_conn+1);
+        clock_us+=BG_RECONNECT_MS*1000LL;wifi_evt(NULL,WIFI_EVENT,WIFI_EVENT_STA_DISCONNECTED,NULL);assert(connects==before_conn+2);
+        connected=true;s_got_ip=true;
         before=disconnects;wifi_exit();lv_obj_delete(root);lv_timer_handler();assert(disconnects==before && !g_panel && !dlg);
     }
     // Leaving while a scan is pending releases scan records without disconnecting the radio.

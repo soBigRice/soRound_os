@@ -53,9 +53,20 @@ static void preview_draw(lv_event_t *e) {
     lv_area_t a;lv_obj_get_coords(lv_event_get_target_obj(e),&a);
     watchface_render(lv_event_get_layer(e),&a,&data,(int)(intptr_t)lv_event_get_user_data(e),true);
 }
+static void full_preview_draw(lv_event_t *e) {
+    watchface_data_t data={.time={.tm_year=126,.tm_mon=9,.tm_mday=5,.tm_wday=1,.tm_hour=10,.tm_min=8},
+        .wifi=true,.ssid="soRound",.ip="192.168.1.24",.battery_valid=true,.battery=74,.weather_valid=true,
+        .temperature=26,.low=21,.high=28,.humidity=64,.code=3,.image=&face_image};
+    lv_area_t a;lv_obj_get_coords(lv_event_get_target_obj(e),&a);
+    watchface_render(lv_event_get_layer(e),&a,&data,(int)(intptr_t)lv_event_get_user_data(e),false);
+}
 lv_obj_t *watchface_create_preview(lv_obj_t *parent,int index) {
     lv_obj_t *o=tools_surface(parent,0,0,233,233);lv_obj_set_style_bg_color(o,lv_color_black(),0);lv_obj_set_style_bg_opa(o,LV_OPA_COVER,0);
     lv_obj_add_event_cb(o,preview_draw,LV_EVENT_DRAW_MAIN,(void *)(intptr_t)index);return o;
+}
+lv_obj_t *watchface_create_full_preview(lv_obj_t *parent,int index) {
+    lv_obj_t *o=tools_surface(parent,0,0,466,466);lv_obj_set_style_bg_color(o,lv_color_black(),0);lv_obj_set_style_bg_opa(o,LV_OPA_COVER,0);
+    lv_obj_add_event_cb(o,full_preview_draw,LV_EVENT_DRAW_MAIN,(void *)(intptr_t)index);return o;
 }
 bool imu_init(void) {return sensor_up;}
 bool imu_read_tilt_z(float *x,float *y,float *z) {*x=tx;*y=ty;*z=az;return sensor_up;}
@@ -233,46 +244,48 @@ int main(int argc,char **argv) {
                 snprintf(name,sizeof name,"settings-%s-toggled",names[item]);capture(page,directory,name);check_full_text(s_panel);
                 tap(sw);settle();assert(saves==stored+2 && (is_aod?(idle==IDLE_AOD):(silent!=0))==original);
             } else if(s_page==SETTINGS_FACE) {
-                assert(!s_scroll && s_face_picker.preview && !s_slider && !s_aod && !s_mute);
+                assert(!s_scroll && s_face_picker.preview && s_face_picker.stage && !s_slider && !s_aod && !s_mute);
                 lv_area_t preview;lv_obj_get_coords(s_face_picker.preview,&preview);
-                assert(preview.x1==116 && preview.y1==116 && lv_area_get_width(&preview)==233 && lv_area_get_height(&preview)==233);
+                assert(preview.x1==117 && preview.y1==93 && lv_area_get_width(&preview)==233 && lv_area_get_height(&preview)==233);
                 // Vertical drags leave the preview, caption and controls in place and do not select.
                 drag(233,260,233,180);settle();lv_area_t after;lv_obj_get_coords(s_face_picker.preview,&after);
                 assert(memcmp(&preview,&after,sizeof preview)==0 && saves==stored && face==0 && s_page==SETTINGS_FACE);
-                face=2;rebuild(NULL);tap(button_named(s_panel,"ORBIT"));settle();assert(face==7 && saves==stored+1);
-                tap(button_named(s_panel,"SHIFT"));settle();assert(face==12 && saves==stored+2);
-                tap(button_named(s_panel,"HAND"));settle();assert(face==15 && saves==stored+3);
-                tap(button_named(s_panel,"STUDIO"));settle();assert(face==21 && saves==stored+4);
-                face=61;rebuild(NULL);tap(button_named(s_panel,"STUDIO"));settle();assert(face==61 && saves==stored+5);
-                tap(button_named(s_panel,LV_SYMBOL_RIGHT));settle();assert(face==0 && saves==stored+6);
-                tap(button_named(s_panel,LV_SYMBOL_LEFT));settle();assert(face==61 && saves==stored+7);
-                face=20;rebuild(NULL);tap(button_named(s_panel,LV_SYMBOL_RIGHT));settle();assert(face==21 && saves==stored+8);
-                tap(button_named(s_panel,LV_SYMBOL_LEFT));settle();assert(face==20 && saves==stored+9);
-                face=14;rebuild(NULL);tap(button_named(s_panel,LV_SYMBOL_RIGHT));settle();assert(face==15 && saves==stored+10);
-                face=55;rebuild(NULL);tap(button_named(s_panel,LV_SYMBOL_RIGHT));settle();assert(face==56 && saved_face==56 && saves==stored+11);
-                tap(button_named(s_panel,LV_SYMBOL_LEFT));settle();assert(face==55 && saved_face==55 && saves==stored+12);
-                // 五个完整可点击分组必须一起居中，并留在圆屏内。
-                // Center all five full touch targets together inside the round display.
-                const char *themes[]={"TYPE","ORBIT","SHIFT","HAND","STUDIO"};
-                int first_x=0,last_x=0;
-                for(int theme=0;theme<5;++theme){
-                    lv_obj_t *button=button_named(s_panel,themes[theme]);assert(button);
-                    lv_area_t a;lv_obj_get_coords(button,&a);
-                    assert(lv_area_get_width(&a)>=54 && lv_area_get_height(&a)>=40);
+                // Tapping the center showcase opens 466x466 fullscreen try-on; back closes it without leaving settings.
+                tap(s_face_picker.stage);settle();assert(s_face_picker.full_overlay && s_face_picker.full_face);
+                capture(page,directory,"face-fullscreen");
+                assert(settings_back() && !s_face_picker.full_overlay && s_page==SETTINGS_FACE);
+                // Collection drawer: 6 cards (NOIR, STUDIO, HAND, TYPE, ORBIT, SHIFT) inside round bounds.
+                face=2;rebuild(NULL);
+                tap(s_face_picker.group_btn);settle();assert(s_face_picker.drawer);
+                capture(page,directory,"face-drawer");check_full_text(s_face_picker.drawer);
+                const char *groups[]={"NOIR","STUDIO","HAND","TYPE","ORBIT","SHIFT"};
+                for(int gi=0;gi<6;++gi){
+                    lv_obj_t *card=button_named(s_face_picker.drawer,groups[gi]);assert(card);
+                    lv_area_t a;lv_obj_get_coords(card,&a);
+                    assert(lv_area_get_width(&a)>=140 && lv_area_get_height(&a)>=60);
                     for(int corner=0;corner<4;++corner)
-                        assert(hypot(((corner&1)?a.x2:a.x1)-232.5,((corner&2)?a.y2:a.y1)-232.5)<=233);
-                    if(!theme)first_x=a.x1;
-                    else assert(a.x1>last_x);
-                    last_x=a.x2;
+                        assert(hypot(((corner&1)?a.x2:a.x1)-232.5,((corner&2)?a.y2:a.y1)-232.5)<=228);
                 }
-                assert(abs(first_x+last_x-465)<=1);
+                tap(button_named(s_face_picker.drawer,"ORBIT"));settle();assert(!s_face_picker.drawer && face==7 && saves==stored+1);
+                tap(s_face_picker.group_btn);settle();tap(button_named(s_face_picker.drawer,"SHIFT"));settle();assert(face==12 && saves==stored+2);
+                tap(s_face_picker.group_btn);settle();tap(button_named(s_face_picker.drawer,"HAND"));settle();assert(face==15 && saves==stored+3);
+                tap(s_face_picker.group_btn);settle();tap(button_named(s_face_picker.drawer,"STUDIO"));settle();assert(face==21 && saves==stored+4);
+                tap(s_face_picker.group_btn);settle();tap(button_named(s_face_picker.drawer,"NOIR"));settle();assert(face==62 && saves==stored+5);
+                face=79;rebuild(NULL);
+                tap(s_face_picker.next_btn);settle();assert(face==0 && saves==stored+6);
+                tap(s_face_picker.prev_btn);settle();assert(face==79 && saves==stored+7);
+                face=20;rebuild(NULL);tap(s_face_picker.next_btn);settle();assert(face==21 && saves==stored+8);
+                tap(s_face_picker.prev_btn);settle();assert(face==20 && saves==stored+9);
+                face=14;rebuild(NULL);tap(s_face_picker.next_btn);settle();assert(face==15 && saves==stored+10);
+                face=55;rebuild(NULL);tap(s_face_picker.next_btn);settle();assert(face==56 && saved_face==56 && saves==stored+11);
+                tap(s_face_picker.prev_btn);settle();assert(face==55 && saved_face==55 && saves==stored+12);
                 for(face=0;face<watchface_count();++face) {
                     rebuild(NULL);snprintf(name,sizeof name,"face-%u",face);capture(page,directory,name);check_full_text(s_panel);
                     lv_obj_get_coords(s_face_picker.preview,&after);assert(memcmp(&preview,&after,sizeof preview)==0);
                 }
                 face=29;rebuild(NULL);
-                stored=saves;tap(button_named(s_panel,LV_SYMBOL_LEFT));settle();assert(face==28 && saves==stored+1);
-                tap(button_named(s_panel,LV_SYMBOL_RIGHT));settle();assert(face==29 && saves==stored+2);
+                stored=saves;tap(s_face_picker.prev_btn);settle();assert(face==28 && saves==stored+1);
+                tap(s_face_picker.next_btn);settle();assert(face==29 && saves==stored+2);
             } else if(s_page==SETTINGS_LANG) {
                 // LVGL reports negative bottom space when content is shorter than the viewport.
                 assert(s_scroll && lv_obj_get_scroll_bottom(s_scroll)<=0 && lv_obj_get_scroll_y(s_scroll)==0);uint8_t original=language;
@@ -328,27 +341,27 @@ int main(int argc,char **argv) {
     // Exercise the standalone entry through real clicks, saving, re-entry and exit with a pending rebuild.
     char previous_title[64];snprintf(previous_title,sizeof previous_title,"%s",lv_label_get_text(heading));
     for(language=0;language<2;++language) {
-        face=61;int stored=saves;lv_obj_t *page=settings_screen();
-        app_watchfaces.enter(page);assert(saves==stored && !app_watchfaces.back && app_watchfaces.tick_period_ms==1000);
+        face=(uint8_t)(watchface_count()-1);int stored=saves;lv_obj_t *page=settings_screen();
+        app_watchfaces.enter(page);assert(saves==stored && app_watchfaces.back && app_watchfaces.tick_period_ms==50);
         lv_obj_t *panel=lv_obj_get_child(page,0);
         watchface_picker_t *picker=lv_obj_get_user_data(panel);
         assert(picker && picker->panel==panel && picker->preview);
         assert(!strcmp(lv_label_get_text(heading),language?"表盘":"Watchfaces"));
         lv_area_t preview;lv_obj_update_layout(panel);lv_obj_get_coords(picker->preview,&preview);
-        assert(preview.x1==116 && preview.y1==116 && lv_area_get_width(&preview)==233 && lv_area_get_height(&preview)==233);
+        assert(preview.x1==117 && preview.y1==93 && lv_area_get_width(&preview)==233 && lv_area_get_height(&preview)==233);
         for(unsigned index=0;index<(unsigned)watchface_count();++index) {
-            stored=saves;tap(button_named(panel,LV_SYMBOL_RIGHT));settle();
+            stored=saves;tap(picker->next_btn);settle();
             assert(face==index && saved_face==index && saves==stored+1);
             char name[64];snprintf(name,sizeof name,"watchfaces-face-%u",index);capture(page,directory,name);check_full_text(panel);
             lv_area_t after;lv_obj_get_coords(picker->preview,&after);assert(!memcmp(&preview,&after,sizeof preview));
         }
-        stored=saves;tap(button_named(panel,"HAND"));settle();assert(face==15 && saves==stored+1);
-        tap(button_named(panel,"STUDIO"));settle();assert(face==21 && saved_face==21 && saves==stored+2);
+        stored=saves;tap(picker->group_btn);settle();tap(button_named(picker->drawer,"HAND"));settle();assert(face==15 && saves==stored+1);
+        tap(picker->group_btn);settle();tap(button_named(picker->drawer,"STUDIO"));settle();assert(face==21 && saved_face==21 && saves==stored+2);
         unsigned refreshed=preview_refreshes;app_watchfaces.tick();assert(preview_refreshes==refreshed+1);
         capture(page,directory,"watchfaces-app");
         // 保存先于异步重建，立即退出再进入也必须恢复本次选择。
         // Saving precedes the deferred rebuild, so immediate exit/re-entry must retain the selection.
-        stored=saves;lv_obj_send_event(button_named(panel,LV_SYMBOL_RIGHT),LV_EVENT_CLICKED,NULL);
+        stored=saves;lv_obj_send_event(picker->next_btn,LV_EVENT_CLICKED,NULL);
         assert(face==22 && saved_face==22 && saves==stored+1);
         app_watchfaces.exit();assert(!picker->panel && !picker->preview);
         refreshed=preview_refreshes;app_watchfaces.tick();assert(preview_refreshes==refreshed);
@@ -426,5 +439,5 @@ int main(int argc,char **argv) {
         for(unsigned i=0;i<overlays;++i)lv_obj_remove_flag(lv_obj_get_child(lv_layer_top(),i),LV_OBJ_FLAG_HIDDEN);
         assert(saves==before_saves && audio_starts==before_audio && face==before_face);
     }
-    puts("Demo entry plus seven direct settings entries EN/ZH, home scrolling/position restore, centered fixed 62-face selection with five safe groups and persistent studio return, independent sliders/switches/language, real pointer persistence/back/preview taps, long about text, audio/inertia/queued-exit cleanup passed; level directions/stale/fault recovery passed");
+    puts("Demo entry plus seven direct settings entries EN/ZH, home scrolling/position restore, centered fixed 68-face selection with five safe groups and persistent studio return, independent sliders/switches/language, real pointer persistence/back/preview taps, long about text, audio/inertia/queued-exit cleanup passed; level directions/stale/fault recovery passed");
 }

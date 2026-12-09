@@ -17,6 +17,7 @@
 #include "display.h"
 #include "app.h"
 #include "settings.h"
+#include "power.h"
 #include "rtc.h"
 #include "audio_bus.h"
 #ifdef ESP_PLATFORM
@@ -83,6 +84,12 @@ void app_main(void) {
     resource_store_init();
 #endif
     s_i2c_bus = init_i2c();
+#ifdef ESP_PLATFORM
+    // 1.75C 板载 AXP2101 ALDO1 与触摸/外设共轨；先确保 3.3V 上电再初始化 IMU 与触摸。
+    power_init();
+    power_audio_on();
+    vTaskDelay(pdMS_TO_TICKS(20));
+#endif
     imu_init();                     // 锁外预热传感器;稳定期由读取端检查,不阻塞 UI
     rtc_begin();
     rtc_sync_to_system();            // RTC → 系统时间(断电/无网也走时;之后 SNTP 会再校准并写回)

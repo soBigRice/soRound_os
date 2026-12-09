@@ -250,6 +250,10 @@ static void check_launcher_names(const char *dir) {
                     // 此项链接真实App，确认入口可切换、保存并显示所选锁屏表盘。
                     // Link the real app here and exercise selection, persistence and its lock screen.
                     unsigned saved=settings_saves;
+                    lv_obj_t *grp=find_label(lv_screen_active(),"TYPE · 5");
+                    if(!grp)grp=find_label(lv_screen_active(),"STUDIO · 41");
+                    assert(grp);
+                    lv_obj_send_event(lv_obj_get_parent(grp),LV_EVENT_CLICKED,NULL);vTaskDelay(20);
                     lv_obj_t *studio=find_label(lv_screen_active(),"STUDIO");assert(studio);
                     lv_obj_send_event(lv_obj_get_parent(studio),LV_EVENT_CLICKED,NULL);vTaskDelay(20);
                     assert(face==21 && watchface_selected()==21 && settings_saves==saved+1);

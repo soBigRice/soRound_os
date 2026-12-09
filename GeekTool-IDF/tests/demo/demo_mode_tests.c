@@ -19,7 +19,7 @@ static void fixture_visibility(bool visible){covered=!visible;}
 FIXTURE(wifi);FIXTURE(i2c);FIXTURE(sys);FIXTURE(weather);FIXTURE(calendar);FIXTURE(countdown);FIXTURE(stopwatch);FIXTURE(settings);FIXTURE(ota);FIXTURE(audio);FIXTURE(level);FIXTURE(maze);FIXTURE(fluid);FIXTURE(dice);FIXTURE(mouse);FIXTURE(twin);FIXTURE(answers);FIXTURE(zodiac);FIXTURE(merit);FIXTURE(pixels);FIXTURE(garden);FIXTURE(focus);FIXTURE(capsules);FIXTURE(watchfaces);
 #undef FIXTURE
 uint8_t settings_lang(void){return 1;}
-int watchface_count(void){return 62;}
+int watchface_count(void){return 80;}
 void launcher_demo_header(const app_t *source){presented=source;}
 void launcher_demo_chrome(bool visible){(void)visible;}
 void launcher_set_title(const char *text){assert(text);}
@@ -31,7 +31,7 @@ int main(void) {
     lv_init();i18n_init();lv_display_t *display=lv_display_create(466,466);assert(display);
     static uint16_t buffer[466*40];lv_display_set_color_format(display,LV_COLOR_FORMAT_RGB565);
     lv_display_set_buffers(display,buffer,NULL,sizeof buffer,LV_DISPLAY_RENDER_MODE_PARTIAL);lv_display_set_flush_cb(display,flush);
-    const unsigned expected=62+23*2;assert(demo_mode_count()==expected);
+    const unsigned expected=80+23*2;assert(demo_mode_count()==expected);
     lv_obj_t *screen=lv_screen_active();
     for(unsigned repeat=0;repeat<3;++repeat) {
         app_demo.enter(screen);assert(demo_mode_index()==0 && presented==&app_watchfaces);

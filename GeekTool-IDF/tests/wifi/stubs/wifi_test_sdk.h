@@ -7,11 +7,15 @@
 typedef int esp_err_t;
 #define ESP_OK 0
 #define ESP_FAIL -1
+#define ESP_ERR_WIFI_STATE 0x300c
 #define ESP_ERROR_CHECK(x) assert((x)==ESP_OK)
 #define ESP_LOGI(tag,...) ((void)(tag))
+#define ESP_LOGW(tag,...) ((void)(tag))
 #define WIFI_IF_STA 0
 #define WIFI_STORAGE_FLASH 0
 #define WIFI_MODE_STA 0
+#define WIFI_PS_NONE 0
+#define WIFI_PS_MIN_MODEM 1
 #define WIFI_PS_MAX_MODEM 2
 #define ESP_EVENT_ANY_ID -1
 #define WIFI_EVENT_STA_START 1

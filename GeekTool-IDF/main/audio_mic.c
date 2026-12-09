@@ -108,7 +108,4 @@ void audio_mic_stop(void) {
     if (s_data_if)  { audio_codec_delete_data_if(s_data_if);   s_data_if  = NULL; }
     if (s_rx) { i2s_del_channel(s_rx); s_rx = NULL; }   // codec close 已 disable,直接删
     esp_log_level_set("i2s_common", ESP_LOG_INFO);
-#ifdef ESP_PLATFORM
-    power_audio_off();
-#endif
 }

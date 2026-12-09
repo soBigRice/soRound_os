@@ -9,6 +9,8 @@
 #include "watchface_type.h"
 #include "watchface_sport.h"
 #include "watchface_geometry.h"
+#include "watchface_noir.h"
+#include "watchface_atelier2.h"
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -467,7 +469,9 @@ void watchface_render(lv_layer_t *layer,const lv_area_t *area,const watchface_da
         else if(index<WATCHFACE_TYPE_START)watchface_atelier_render(layer,area,data,studio-15,preview);
         else if(index<WATCHFACE_SPORT_START)watchface_type_render(layer,area,data,index-WATCHFACE_TYPE_START,preview);
         else if(index<WATCHFACE_GEOMETRY_START)watchface_sport_render(layer,area,data,index-WATCHFACE_SPORT_START,preview);
-        else watchface_geometry_render(layer,area,data,index-WATCHFACE_GEOMETRY_START,preview);
+        else if(index<WATCHFACE_NOIR_START)watchface_geometry_render(layer,area,data,index-WATCHFACE_GEOMETRY_START,preview);
+        else if(index<WATCHFACE_ATELIER2_START)watchface_noir_render(layer,area,data,index-WATCHFACE_NOIR_START,preview);
+        else watchface_atelier2_render(layer,area,data,index-WATCHFACE_ATELIER2_START,preview);
         return;
     }
     if(index>=WATCHFACE_LEGACY_COUNT&&index<WATCHFACE_STUDIO_START){hand_face(&d,data,index-WATCHFACE_LEGACY_COUNT);return;}

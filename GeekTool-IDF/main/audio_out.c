@@ -62,9 +62,6 @@ static void hardware_deinit(void) {
     if (s_data_if)  { audio_codec_delete_data_if(s_data_if);   s_data_if  = NULL; }
     if (s_tx)       { i2s_del_channel(s_tx); s_tx = NULL; }
     esp_log_level_set("i2s_common", ESP_LOG_INFO);   // 恢复,后续真有 i2s 错误照常打印
-#ifdef ESP_PLATFORM
-    power_audio_off();                               // 关闭 ALDO1 音频供电,降低空闲功耗
-#endif
 }
 
 static void hardware_init(void) {

@@ -4,6 +4,7 @@
 #include "watchface_picker.h"
 #include "watchface.h"
 #include "watchface_ui.h"
+#include "watchface_atelier2.h"
 #include "watchface_studio_draw.h"
 #include "img_store.h"
 
@@ -14,11 +15,11 @@ static void watchfaces_enter(lv_obj_t *parent) {
     watchface_picker_mount(&s_watchfaces,panel);
 }
 static void watchfaces_tick(void) {watchface_picker_refresh(&s_watchfaces);}
+static bool watchfaces_back(void) {return watchface_picker_back(&s_watchfaces);}
 static void watchfaces_exit(void) {watchface_picker_unmount(&s_watchfaces);}
-// 沿用设置页每秒预览节拍；App框架在锁屏/遮挡时暂停tick，不添加独立计时器。
-// Keep the settings preview's one-second cadence; the app framework pauses covered ticks without a new timer.
+// 20fps 节拍供新版动画表盘丝滑预览与全屏试戴；旧版 1Hz 表盘由 snapshot_for 过滤，同秒内不触发无效重绘。
 const app_t app_watchfaces={.name="Watchfaces",.color=COL_TXT,.enter=watchfaces_enter,
-    .tick=watchfaces_tick,.exit=watchfaces_exit,.tick_period_ms=1000};
+    .tick=watchfaces_tick,.exit=watchfaces_exit,.back=watchfaces_back,.tick_period_ms=50};
 
 // 拍摄用RAM视图；不触发真实操作。/ RAM-only filming adapter; no real actions.
 static lv_obj_t *demo_face;
@@ -37,5 +38,5 @@ static void demo_watchfaces_enter(lv_obj_t *parent,unsigned variant){
     demo_face=control_surface(parent,0,0,466,466);lv_obj_set_style_bg_color(demo_face,lv_color_black(),0);lv_obj_set_style_bg_opa(demo_face,LV_OPA_COVER,0);lv_obj_add_event_cb(demo_face,demo_face_draw,LV_EVENT_DRAW_MAIN,NULL);
 }
 static void demo_watchfaces_frame(uint32_t elapsed){demo_face_elapsed=elapsed;if(demo_face_second!=elapsed/1000){demo_face_second=elapsed/1000;lv_obj_invalidate(demo_face);}}
-static void demo_watchfaces_exit(void){demo_face=NULL;demo_face_img=NULL;wfs_geometry_release();}
+static void demo_watchfaces_exit(void){demo_face=NULL;demo_face_img=NULL;wfs_geometry_release();watchface_atelier2_release();}
 const demo_page_t demo_watchfaces={.count=1,.enter=demo_watchfaces_enter,.frame=demo_watchfaces_frame,.exit=demo_watchfaces_exit};

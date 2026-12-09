@@ -13,7 +13,8 @@ typedef enum {
 } launcher_icon_t;
 
 #define LAUNCHER_ICON_SIZE 148
-#define LAUNCHER_FRAME_COLOR 0xffffff
+#define LAUNCHER_FRAME_COLOR 0x282f3a
+#define LAUNCHER_DISC_COLOR  0x111318
 
 lv_obj_t *launcher_icon_create(lv_obj_t *parent, launcher_icon_t kind);
 void launcher_icon_set(lv_obj_t *icon, launcher_icon_t kind);

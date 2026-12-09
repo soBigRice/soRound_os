@@ -100,16 +100,12 @@ int power_key_event(void) {
     return 2;                                                    // 长按
 }
 
-// 音频 codec(ES7210/ES8311)由 AXP2101 ALDO1 供电。只开/关 ALDO1、不动其它轨(别影响已工作的显示)。
+// AXP2101 ALDO1(3.3V)在 1.75C 板上同时给外设/触摸(CST9217)与音频 codec(ES7210/ES8311)供电；
+// 只允许使能 ALDO1，切勿在音频退出时关闭 ALDO1，否则触摸会失电并在软复位后无法初始化。
 void power_audio_on(void) {
     wr_reg(0x92, (3300 - 500) / 100);                 // ALDO1 = 3.3V
     uint8_t v;
     if (rd_reg(0x90, &v)) wr_reg(0x90, v | 0x01);     // 使能 ALDO1(bit0),保留其它 LDO 状态
-}
-
-void power_audio_off(void) {
-    uint8_t v;
-    if (rd_reg(0x90, &v) && (v & 0x01)) wr_reg(0x90, v & ~0x01);
 }
 
 bool power_cached(int *soc, pwr_state_t *st) {

@@ -1,4 +1,5 @@
 #include <assert.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include "app.h"
@@ -90,58 +91,79 @@ static void ticks(unsigned count) {
 }
 
 static void exercise(void) {
+    saved_skin = VEHICLE_SKIN_GT;
     lv_obj_t *screen = lv_screen_active();
     app_vehicle.enter(screen);
-    assert(fullscreen && !view.detail_open);
-    capture("menu");
+    assert(fullscreen && !view.detail_open && view.skin == VEHICLE_SKIN_GT);
+    capture("menu-gt");
+
     assert_glyphs(&font_location_24, tr_app_name(app_vehicle.name));
-    assert_glyphs(&font_location_24, "红线冷光地平线");
-    assert_glyphs(UI_FONT_SYM, "板载档位行程车速水温横滚俯仰未接入演示行驶停车断连信号中结束传感器不可用静止后重试保持校零调整安装角度姿态估算·°");
+    assert_glyphs(&font_location_24, "红线冷光地平线重力 G LEAN 坡度");
+    assert_glyphs(UI_FONT_SYM, "板载档位行程车速水温横滚俯仰未接入演示行驶停车断连信号中结束传感器不可用静止后重试保持校零调整安装角度姿态估算精简实时倾角重力加速度侧向纵向最大清零左倾右倾水平·°");
     assert_glyphs(&lv_font_montserrat_40, "0123456789.N-+°");
 
-    tap(233, 153);
+    // Verify 3-skin live switcher (GT -> MONO -> HUD -> GT)
+    tap(233, 108);
+    assert(view.skin == VEHICLE_SKIN_MONO && saved_skin == VEHICLE_SKIN_MONO);
+    capture("menu-mono");
+    tap(305, 108);
+    assert(view.skin == VEHICLE_SKIN_HUD && saved_skin == VEHICLE_SKIN_HUD);
+    capture("menu-hud");
+    tap(161, 108);
+    assert(view.skin == VEHICLE_SKIN_GT && saved_skin == VEHICLE_SKIN_GT);
+
+    // 1. Redline (Moto) — card 0 at y=136..192 (center 164)
+    tap(233, 164);
     assert(view.detail_open && view.dial == VEHICLE_MOTO && !view.readings.available);
     unsigned before = sensor_reads;
     capture("moto-no-source");
-    tap(244, 436);
+    tap(257, 411);
     assert(view.demo == DEMO_RIDE && view.readings.available && view.readings.speed == 72);
     capture("moto-ride");
-    tap(244, 436);
+    tap(257, 411);
     assert(view.demo == DEMO_PARK && view.readings.available && !view.readings.speed);
     capture("moto-park");
-    tap(244, 436);
+    tap(257, 411);
     assert(view.demo == DEMO_LOST && !view.readings.available);
     capture("moto-lost");
-    tap(244, 436);
+    tap(257, 411);
     assert(view.demo == DEMO_OFF && !view.readings.available);
     ticks(3);
     assert(sensor_reads == before);
-    tap(156, 417);
+    tap(161, 411);
     assert(!view.detail_open);
 
-    tap(233, 230);
+    // 2. Cold Light (Auto) — card 1 at y=200..256 (center 228), test in HUD skin too
+    tap(305, 108);
+    assert(view.skin == VEHICLE_SKIN_HUD);
+    tap(233, 228);
     assert(view.dial == VEHICLE_AUTO && !view.readings.available);
-    tap(244, 436);
+    tap(257, 411);
     assert(view.demo == DEMO_RIDE && view.readings.available && view.readings.rpm == 2840);
-    capture("auto-ride");
-    tap(244, 436);
+    capture("auto-ride-hud");
+    tap(257, 411);
     assert(view.demo == DEMO_PARK && view.readings.available && !view.readings.rpm);
-    tap(244, 436);
+    tap(257, 411);
     assert(view.demo == DEMO_LOST && !view.readings.available);
     capture("auto-lost");
     assert(app_vehicle.back() && !view.detail_open);
 
+    // Switch back to GT skin for Horizon
+    tap(161, 108);
+    assert(view.skin == VEHICLE_SKIN_GT);
+
+    // 3. Horizon (IMU PFD) — card 2 at y=264..320 (center 292)
     accel_x = 0; accel_y = 0; accel_z = 1;
-    tap(233, 307);
+    tap(233, 292);
     assert(view.detail_open && view.dial == VEHICLE_HORIZON && !view.readings.available);
-    tap(244, 436);
+    tap(257, 411);
     ticks(4);
     assert(view.attitude.zero == ZERO_SAMPLING && !view.readings.available);
     app_vehicle.visibility(false);
     assert(view.attitude.zero == ZERO_REQUIRED);
     app_vehicle.visibility(true);
     assert(!view.readings.available);
-    tap(244, 436);
+    tap(257, 411);
     ticks(8);
     assert(view.readings.available && !view.readings.roll_deg && !view.readings.pitch_deg);
     capture("horizon-zero");
@@ -158,26 +180,64 @@ static void exercise(void) {
     assert(view.readings.available && view.readings.roll_deg == 18);
 
     accel_x = .8660254f; accel_y = 0.f; accel_z = .5f;
-    tap(244, 436);
+    tap(257, 411);
     ticks(8);
     assert(view.readings.available && !view.readings.roll_deg && !view.readings.pitch_deg);
     accel_x = 0.f; accel_y = .9f; accel_z = 1.2f;
     ticks(1);
     assert(!view.readings.available);
-    tap(244, 436);
+    tap(257, 411);
     ticks(72);
     accel_y = 0.f; accel_z = 1.f;
     ticks(2);
     assert(view.attitude.zero == ZERO_RETRY && !view.readings.available);
     assert(!strcmp(lv_label_get_text(view.status), tools_text("Hold still and retry", "静止后重试")));
     accel_y = 1.f; accel_z = 0.f;
-    tap(244, 436);
+    tap(257, 411);
     ticks(10);
     assert(view.attitude.zero == ZERO_BAD_MOUNT && !view.readings.available);
-    if (language) tap(156, 417);
+    if (language) tap(161, 411);
     else assert(app_vehicle.back());
     assert(!view.detail_open && !app_vehicle.back());
-    tap(139, 78);
+
+    // 4. G-Force Friction Circle (scroll down to reveal cards 3 & 4)
+    accel_x = 0.f; accel_y = 0.f; accel_z = 1.f;
+    lv_obj_scroll_to_y(view.list, 140, LV_ANIM_OFF);
+    lv_obj_update_layout(view.menu);
+    lv_obj_send_event(view.card_btns[VEHICLE_GFORCE], LV_EVENT_CLICKED, NULL);
+    assert(view.detail_open && view.dial == VEHICLE_GFORCE);
+    ticks(4);
+    assert(view.readings.available && view.readings.peak_g < 0.05f);
+    accel_x = -0.45f; accel_y = 0.72f; accel_z = 1.0f;
+    ticks(12);
+    assert(view.readings.available && view.readings.lat_g > 0.65f && view.readings.peak_g > 0.75f);
+    assert(view.readings.trail_count >= 10);
+    capture("gforce-live");
+    // Zero resets peak & re-calibrates
+    accel_x = 0.f; accel_y = 0.f; accel_z = 1.f;
+    tap(257, 411);
+    ticks(4);
+    assert(view.readings.available && view.readings.peak_g < 0.05f);
+    assert(app_vehicle.back() && !view.detail_open);
+
+    // 5. Lean Angle (MotoGP Peak Memory) — test in MONO skin
+    tap(233, 108);
+    assert(view.skin == VEHICLE_SKIN_MONO);
+    lv_obj_send_event(view.card_btns[VEHICLE_LEAN], LV_EVENT_CLICKED, NULL);
+    assert(view.detail_open && view.dial == VEHICLE_LEAN);
+    ticks(4);
+    assert(view.readings.available && view.readings.lean_deg == 0);
+    accel_x = 0.f; accel_y = 0.5736f; accel_z = 0.8192f; // ~+35 deg right lean
+    ticks(18);
+    assert(view.readings.available && view.readings.lean_deg >= 32 && view.readings.max_right_deg >= 32);
+    capture("lean-right-mono");
+    accel_x = 0.f; accel_y = -0.4695f; accel_z = 0.8829f; // ~-28 deg left lean
+    ticks(18);
+    assert(view.readings.lean_deg <= -25 && view.readings.max_left_deg >= 25 && view.readings.max_right_deg >= 32);
+    assert(app_vehicle.back() && !view.detail_open);
+
+    // Exit app via top-left circular back button
+    tap(134, 62);
     app_vehicle.exit();
     lv_obj_clean(screen);
 }
@@ -197,5 +257,5 @@ int main(void) {
     for (language = 0; language < 2; ++language) exercise();
     assert(home_calls == 2);
     lv_deinit();
-    puts("Vehicle instruments: bilingual RGB565_SWAPPED, touch, demo, gravity zero and sensor recovery");
+    puts("Vehicle instruments: 3 skins, 5 dials, bilingual RGB565_SWAPPED, touch, demo, G-Force, Lean Angle, gravity zero and sensor recovery passed");
 }

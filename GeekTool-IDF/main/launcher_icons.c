@@ -13,7 +13,7 @@ typedef struct { lv_obj_t *obj; lv_layer_t *layer; int x,y; lv_opa_t opa; } ink_
 
 static void line(ink_t *p,int x1,int y1,int x2,int y2) {
     lv_draw_line_dsc_t d;lv_draw_line_dsc_init(&d);
-    d.base.obj=p->obj;d.opa=p->opa;d.width=3;d.color=lv_color_hex(COL_TXT2);
+    d.base.obj=p->obj;d.opa=p->opa;d.width=3;d.color=lv_color_hex(0x5a6270);
     d.round_start=d.round_end=true;
     d.p1=(lv_point_precise_t){p->x+x1,p->y+y1};
     d.p2=(lv_point_precise_t){p->x+x2,p->y+y2};

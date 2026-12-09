@@ -28,6 +28,7 @@ int         watchface_theme_for(int idx);
 int         watchface_index_in_theme(int theme, int current);
 int         watchface_selected(void);
 void        watchface_select(int idx);   // 钳到 [0,count)，刷新当前内容；隐藏时下次显示生效
-// 233px 原生缩略图，共用实际渲染。预览无独立计时器，设置页负责刷新/销毁。
+// 233px 原生缩略图与 466px 全屏试戴，共用实际渲染。预览无独立计时器，选择器负责刷新/销毁。
 lv_obj_t *watchface_create_preview(lv_obj_t *parent, int idx);
+lv_obj_t *watchface_create_full_preview(lv_obj_t *parent, int idx);
 void watchface_refresh_preview(lv_obj_t *preview);

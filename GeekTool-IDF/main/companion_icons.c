@@ -1,43 +1,54 @@
 #include "companion_icons.h"
 #include "companion_icons.inc"
 
-// 新股票图标用原生线段绘制，保留旧四张图的字节和索引。/ Draw the appended icon without rewriting existing artwork.
+// 末尾 3 项入口图标统一为与 24 套实心轮廓一致的光学面积与单红点克制语汇。
+// Unify the appended icons with the solid silhouette weight and single red focal accent.
 static void stocks_icon(lv_event_t *e) {
     lv_obj_t *obj=lv_event_get_target_obj(e);lv_area_t a;lv_obj_get_coords(obj,&a);
-    const lv_point_t points[]={{22,110},{54,78},{82,98},{122,42}};
-    lv_draw_line_dsc_t d;lv_draw_line_dsc_init(&d);
-    d.opa=lv_obj_get_style_opa_recursive(obj,LV_PART_MAIN);
-    d.width=16;d.color=lv_color_hex(0xf5f5f2);d.round_start=d.round_end=true;
-    for(unsigned i=1;i<sizeof points/sizeof points[0];++i){
-        d.p1=(lv_point_precise_t){a.x1+points[i-1].x,a.y1+points[i-1].y};
-        d.p2=(lv_point_precise_t){a.x1+points[i].x,a.y1+points[i].y};lv_draw_line(lv_event_get_layer(e),&d);
+    lv_layer_t *layer=lv_event_get_layer(e);
+    lv_opa_t opa=lv_obj_get_style_opa_recursive(obj,LV_PART_MAIN);
+    lv_draw_rect_dsc_t bar;lv_draw_rect_dsc_init(&bar);
+    bar.base.obj=obj;bar.bg_color=lv_color_hex(0xf5f5f2);bar.radius=7;
+    const struct { int x, y, h; lv_opa_t tone; } bars[3] = {
+        { 32, 78, 38, 150 }, { 64, 58, 58, 210 }, { 96, 36, 80, LV_OPA_COVER }
+    };
+    for (int i = 0; i < 3; ++i) {
+        bar.bg_opa = (lv_opa_t)((uint32_t)opa * bars[i].tone / 255u);
+        lv_area_t r = { a.x1 + bars[i].x, a.y1 + bars[i].y, a.x1 + bars[i].x + 20 - 1, a.y1 + bars[i].y + bars[i].h - 1 };
+        lv_draw_rect(layer, &bar, &r);
     }
-    d.color=lv_color_hex(0xd1283a);d.p1=(lv_point_precise_t){a.x1+92,a.y1+42};d.p2=(lv_point_precise_t){a.x1+122,a.y1+42};lv_draw_line(lv_event_get_layer(e),&d);
-    d.p1=(lv_point_precise_t){a.x1+122,a.y1+42};d.p2=(lv_point_precise_t){a.x1+122,a.y1+72};lv_draw_line(lv_event_get_layer(e),&d);
+    bar.bg_color = lv_color_hex(0xd1283a); bar.bg_opa = opa; bar.radius = LV_RADIUS_CIRCLE;
+    lv_area_t dot = { a.x1 + 98, a.y1 + 16, a.x1 + 114 - 1, a.y1 + 32 - 1 };
+    lv_draw_rect(layer, &bar, &dot);
 }
 
-// 小咪静态入口与 App 共用白团黑眼睛的识别特征。
-// The launcher keeps Mimi's white orb and slanted black eyes recognizable.
+// 小咪静态入口：光学尺寸收敛至直径 96px，保留白团、斜眼与微红点缀。
+// Mimi launcher icon: optically balanced 96px orb keeping slanted eyes and subtle red accent.
 static void mimi_icon(lv_event_t *e) {
     lv_obj_t *obj = lv_event_get_target_obj(e);
     lv_area_t a; lv_obj_get_coords(obj, &a);
     lv_layer_t *layer = lv_event_get_layer(e);
     lv_opa_t opa = lv_obj_get_style_opa_recursive(obj, LV_PART_MAIN);
     lv_draw_rect_dsc_t circle; lv_draw_rect_dsc_init(&circle);
+    circle.base.obj = obj;
     circle.bg_color = lv_color_hex(0xf5f5f2); circle.bg_opa = opa;
     circle.radius = LV_RADIUS_CIRCLE;
-    lv_area_t bounds = {a.x1+12, a.y1+12, a.x1+135, a.y1+135};
+    lv_area_t bounds = {a.x1 + 26, a.y1 + 28, a.x1 + 122 - 1, a.y1 + 124 - 1};
     lv_draw_rect(layer, &circle, &bounds);
     lv_draw_line_dsc_t eye; lv_draw_line_dsc_init(&eye);
-    eye.opa = opa;
-    eye.color = lv_color_black(); eye.width = 12; eye.round_start = eye.round_end = true;
-    eye.p1 = (lv_point_precise_t){a.x1+81,a.y1+42}; eye.p2 = (lv_point_precise_t){a.x1+87,a.y1+56};
+    eye.base.obj = obj; eye.opa = opa;
+    eye.color = lv_color_black(); eye.width = 10; eye.round_start = eye.round_end = true;
+    eye.p1 = (lv_point_precise_t){a.x1 + 80, a.y1 + 52}; eye.p2 = (lv_point_precise_t){a.x1 + 85, a.y1 + 65};
     lv_draw_line(layer, &eye);
-    eye.width = 10;
-    eye.p1 = (lv_point_precise_t){a.x1+107,a.y1+37}; eye.p2 = (lv_point_precise_t){a.x1+112,a.y1+51};
+    eye.width = 9;
+    eye.p1 = (lv_point_precise_t){a.x1 + 101, a.y1 + 48}; eye.p2 = (lv_point_precise_t){a.x1 + 105, a.y1 + 60};
     lv_draw_line(layer, &eye);
+    circle.bg_color = lv_color_hex(0xd1283a);
+    lv_area_t cheek = {a.x1 + 68, a.y1 + 75, a.x1 + 78 - 1, a.y1 + 85 - 1};
+    lv_draw_rect(layer, &circle, &cheek);
 }
 
+// 车机仪表：加厚实心表弧 + 红指针 + 中心轴帽 + 里程横条，贴合实心家族重量。
 static void vehicle_icon(lv_event_t *e) {
     lv_obj_t *obj = lv_event_get_target_obj(e);
     lv_area_t bounds;
@@ -47,9 +58,10 @@ static void vehicle_icon(lv_event_t *e) {
     const int x = bounds.x1 + 74, y = bounds.y1 + 80;
     lv_draw_arc_dsc_t rim;
     lv_draw_arc_dsc_init(&rim);
+    rim.base.obj = obj;
     rim.center = (lv_point_t){x, y};
-    rim.radius = 58;
-    rim.width = 13;
+    rim.radius = 52;
+    rim.width = 17;
     rim.start_angle = 140;
     rim.end_angle = 40;
     rim.rounded = true;
@@ -58,18 +70,25 @@ static void vehicle_icon(lv_event_t *e) {
     lv_draw_arc(layer, &rim);
     lv_draw_line_dsc_t needle;
     lv_draw_line_dsc_init(&needle);
+    needle.base.obj = obj;
     needle.p1 = (lv_point_precise_t){x, y};
-    needle.p2 = (lv_point_precise_t){x + 28, y - 30};
+    needle.p2 = (lv_point_precise_t){x + 25, y - 27};
     needle.width = 10;
     needle.round_start = needle.round_end = true;
     needle.opa = opa;
     needle.color = lv_color_hex(0xd1283a);
     lv_draw_line(layer, &needle);
-    needle.p1 = (lv_point_precise_t){x - 17, y + 26};
-    needle.p2 = (lv_point_precise_t){x + 17, y + 26};
-    needle.width = 8;
-    needle.color = rim.color;
-    lv_draw_line(layer, &needle);
+    lv_draw_rect_dsc_t hub;
+    lv_draw_rect_dsc_init(&hub);
+    hub.base.obj = obj;
+    hub.radius = LV_RADIUS_CIRCLE;
+    hub.bg_color = lv_color_hex(0xf5f5f2);
+    hub.bg_opa = opa;
+    lv_area_t hc = {x - 10, y - 10, x + 10 - 1, y + 10 - 1};
+    lv_draw_rect(layer, &hub, &hc);
+    hub.bg_opa = (lv_opa_t)((uint32_t)opa * 180u / 255u);
+    lv_area_t odo = {x - 18, y + 22, x + 18 - 1, y + 30 - 1};
+    lv_draw_rect(layer, &hub, &odo);
 }
 
 bool companion_launcher_icon_needs_layer(int index) {

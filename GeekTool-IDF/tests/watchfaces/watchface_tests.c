@@ -165,14 +165,14 @@ static void catalogue_contract(void){
         "ORBIT / dots","ORBIT / bold","ORBIT / rings","ORBIT / weather","ORBIT / image",
         "SHIFT / dots","SHIFT / bold","SHIFT / rings","SHIFT / weather","SHIFT / image",
         "HAND / mark","HAND / arc","HAND / numeral","HAND / orbit","HAND / frame","HAND / dots"};
-    const char *const additions[]={"radar","tape","iris","maze","fold","pixel","horizon","tide","growth","sector","solar","grid","petal","ribbon","binary","mono","bauhaus","seven","vinyl","prism","metro","moon-gate","orrery","stack","air","offset","column","cut","edition","activity","circuit","matrix","vector","duo","stride","cross","balance","hourglass","quanta","phase","aperture"};
-    assert(watchface_count()==62 && WATCHFACE_THEME_COUNT==5);
+    const char *const additions[]={"radar","tape","iris","maze","fold","pixel","horizon","tide","growth","sector","solar","grid","petal","ribbon","binary","mono","bauhaus","seven","vinyl","prism","metro","moon-gate","orrery","stack","air","offset","column","cut","edition","activity","circuit","matrix","vector","duo","stride","cross","balance","hourglass","quanta","phase","aperture","noir-chrono","swiss-dot","cockpit","obsidian","eclipse","regulator","nixie","diver-lume","braun-flip","lunar","tactical","single-hand","tourbillon","oscillo","world-gmt","disc-wheel","outrun-sun","sonar"};
+    assert(watchface_count()==80 && WATCHFACE_THEME_COUNT==5);
     for(int i=0;i<21;++i){
         assert(!strcmp(watchface_name(i),preserved[i]));
         assert(watchface_theme_for(i)==(i<15?i/5:3));
     }
     assert(!strcmp(watchface_theme_name(4),"STUDIO"));
-    for(int i=0;i<41;++i){
+    for(int i=0;i<59;++i){
         char name[32];snprintf(name,sizeof name,"STUDIO / %s",additions[i]);
         assert(!strcmp(watchface_name(21+i),name));
         assert(!strcmp(watchface_kind_name(21+i),additions[i]));
@@ -329,7 +329,7 @@ int main(int argc,char **argv){
         uint64_t after=capture(NULL,"seconds-after");
         // FOLD/HORIZON、极简排版与几何六款只依赖分钟；其余HAND/STUDIO须真实体现秒变化。
         // FOLD/HORIZON, typography and geometry depend on minutes; other HAND/STUDIO faces visibly encode seconds.
-        bool minute_only=i==25||i==27||(i>=44&&i<50)||i>=56;
+        bool minute_only=i==25||i==27||(i>=44&&i<50)||(i>=56&&i<62);
         bool expected=minute_only?(before==after && flushed==0):(before!=after && flushed>0);
         if(!expected)fprintf(stderr,"second update failed: ID %d %s minute_only=%d before=%016llx after=%016llx flushed=%u\n",
             i,watchface_name(i),minute_only,(unsigned long long)before,(unsigned long long)after,flushed);
@@ -378,7 +378,7 @@ int main(int argc,char **argv){
     for(unsigned i=0;i<466*466;++i)image_pixels[0][i]=0xffff;
     lv_obj_invalidate(wf_content);capture(folder,"custom-image-bright");assert((pixels[80*466+233]&31)<=12);
     watchface_set_sleep(true);assert(!wf_timer&&watchface_visible());now+=3660;watchface_set_sleep(false);assert(wf_timer&&s_data.time.tm_hour==11&&s_data.time.tm_min==9);
-    watchface_select(-1);assert(watchface_selected()==0);watchface_select(100);assert(watchface_selected()==61);
+    watchface_select(-1);assert(watchface_selected()==0);watchface_select(100);assert(watchface_selected()==79);
     watchface_hide();assert(!wf_timer&&!watchface_visible());watchface_select(9);watchface_show();assert(watchface_selected()==9);
     for(int i=21;i<WATCHFACE_COUNT;++i){
         watchface_select(i);capture(NULL,"studio-before-sleep");polls=weather_polls;reads=image_reads;
@@ -388,5 +388,5 @@ int main(int argc,char **argv){
         assert(weather_polls==polls && image_reads==reads);now=before;
         watchface_hide();assert(!wf_timer && !watchface_visible());watchface_show();assert(wf_timer);
     }
-    watchface_hide();lv_deinit();puts("62 distinct native faces with preserved 56 IDs, HAND/STUDIO seconds, FOLD/HORIZON/typography/geometry minute-only updates, catalogue boundaries, AOD seconds/minutes, sleep/wake, selection, weather ranges/failure, 32-byte SSID, unavailable battery, image loading/custom priority passed.");return 0;
+    watchface_hide();lv_deinit();puts("80 distinct native faces with preserved 68 IDs, HAND/STUDIO/NOIR/ATELIER2 seconds, FOLD/HORIZON/typography/geometry minute-only updates, catalogue boundaries, AOD seconds/minutes, sleep/wake, selection, weather ranges/failure, 32-byte SSID, unavailable battery, image loading/custom priority passed.");return 0;
 }

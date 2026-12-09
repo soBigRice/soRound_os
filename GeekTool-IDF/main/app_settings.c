@@ -256,6 +256,7 @@ static void rebuild(void *arg) {
     }
 }
 static bool settings_back(void) {
+    if(s_page==SETTINGS_FACE && watchface_picker_back(&s_face_picker))return true;
     if(s_page==SETTINGS_HOME)return false;
     s_page=SETTINGS_HOME;queue_rebuild();return true;
 }

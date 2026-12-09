@@ -136,6 +136,12 @@ void wfs_bar_opa(const wfs_draw_t *d,float x1,float y1,float x2,float y2,float w
     wfs_poly_opa(d,points,4,color,opacity);
 }
 void wfs_line_opa(const wfs_draw_t *d,float x1,float y1,float x2,float y2,float width,uint32_t color,float opacity) {
+    if(width<=0)return;
+    float scale=d->size/466.0f,pad=(width*.5f)*scale+2.0f;
+    const lv_area_t *clip=&d->layer->_clip_area;
+    float min_x=d->x+fminf(x1,x2)*scale-pad,max_x=d->x+fmaxf(x1,x2)*scale+pad;
+    float min_y=d->y+fminf(y1,y2)*scale-pad,max_y=d->y+fmaxf(y1,y2)*scale+pad;
+    if(max_x<clip->x1 || min_x>clip->x2 || max_y<clip->y1 || min_y>clip->y2)return;
     wfs_bar_opa(d,x1,y1,x2,y2,width,color,opacity);
     // 圆端只影响端点；亚像素描边主体交给采样多边形。 / Rounded caps affect endpoints only; sampled polygons retain fractional stroke widths.
     wfs_ring_opa(d,x1,y1,width*.5f,0,color,opacity,true);wfs_ring_opa(d,x2,y2,width*.5f,0,color,opacity,true);
@@ -167,6 +173,7 @@ void wfs_ring_opa(const wfs_draw_t *d,float x,float y,float radius,float width,u
     }
     wfs_spans_end(d,&rect);
 }
+static wfs_point_t s_wfs_arc_points[96];
 void wfs_arc(const wfs_draw_t *d,float x,float y,float radius,float start,float end,float width,uint32_t color) {
     if(end<=start)return;
     if(end-start>=360){wfs_circle(d,x,y,radius,width,color);return;}
@@ -174,12 +181,12 @@ void wfs_arc(const wfs_draw_t *d,float x,float y,float radius,float start,float 
     float cx=d->x+x*scale,cy=d->y+y*scale;
     const lv_area_t *clip=&d->layer->_clip_area;
     if(cx+outer<clip->x1 || cx-outer>clip->x2 || cy+outer<clip->y1 || cy-outer>clip->y2)return;
-    // SVG圆弧描边以路径为中心；避免LVGL整数角度和内侧描边改变迷宫半径。
-    // Center strokes on the SVG path instead of quantizing LVGL angles and drawing inward.
-    int steps=LV_CLAMP(1,(int)ceilf((end-start)/2),46),count=0;wfs_point_t points[96];
+    // SVG圆弧描边以路径为中心；顶点表移出栈区避免深层绘制爆 taskLVGL 栈。
+    // Center strokes on the SVG path; keep vertex scratch off-stack to protect taskLVGL stack headroom.
+    int steps=LV_CLAMP(1,(int)ceilf((end-start)/2),46),count=0;
     for(int side=0;side<2;side++)for(int j=0;j<=steps;j++){
         int i=side?steps-j:j;float angle=(start+(end-start)*i/steps)*0.017453292519943295f,r=radius+(side?-.5f:.5f)*width;
-        points[count++]=(wfs_point_t){x+cosf(angle)*r,y+sinf(angle)*r};
+        s_wfs_arc_points[count++]=(wfs_point_t){x+cosf(angle)*r,y+sinf(angle)*r};
     }
-    wfs_poly(d,points,count,color);
+    wfs_poly(d,s_wfs_arc_points,count,color);
 }
